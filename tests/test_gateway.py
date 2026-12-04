@@ -157,6 +157,26 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((res.status_code, res.json()["field"]), (422, field))
         self.assertEqual((await self.m.get("/policy")).json(), DEFAULTS)
 
+    async def test_activity_counts_installation_calls(self):
+        bare = {"Authorization": self.m.headers["authorization"]}
+        res = await self.m.get("/v1/activity", headers=bare)
+        self.assertEqual((res.status_code, res.json()),
+                         (200, {"schema_version": 1, "scope": "installation", "submitted_count": 0, "active_count": 0}))
+        await self.submit("activity-1")
+        for state, active in (("pending", 1), ("dispatching", 1), ("running", 1), ("submission_unknown", 1),
+                              ("succeeded", 0), ("failed", 0)):
+            with self.subTest(state=state):
+                with self.q.transaction():
+                    self.q.db.execute("UPDATE calls SET state=?", (state,))
+                res = await self.m.get("/v1/activity", headers=bare)
+                self.assertEqual((res.status_code, res.json()["submitted_count"], res.json()["active_count"]),
+                                 (200, 1, active))
+        self.assertEqual((await self.x.get("/v1/activity")).status_code, 404)
+        self.assertEqual((await self.m.get("/v1/activity", headers={"Authorization": "Bearer wrong"})).status_code, 401)
+        with self.q.transaction():
+            self.q.db.execute("UPDATE calls SET state='mystery'")
+        self.assertEqual((await self.m.get("/v1/activity", headers=bare)).status_code, 503)
+
     async def test_dual_listener_scope(self):
         self.assertEqual((await self.x.get("/policy")).status_code, 404)
         self.assertEqual((await self.m.get("/v1/models")).status_code, 404)

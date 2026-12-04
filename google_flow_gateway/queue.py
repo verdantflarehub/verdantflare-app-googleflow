@@ -392,6 +392,19 @@ class Queue:
         reserved = self.db.execute("SELECT COALESCE(SUM(reserve),0) FROM calls WHERE account_id=?", (account_id,)).fetchone()[0]
         return {"submits": row[0], "credits": row[1], "reserved": reserved}
 
+    ACTIVE_STATES = ("pending", "dispatching", "running", "submission_unknown")
+    TERMINAL_STATES = ("succeeded", "failed")
+
+    def activity(self):
+        """Installation-wide occupancy for the channel contract upgrade gate."""
+        rows = self.db.execute("SELECT state, COUNT(*) FROM calls GROUP BY state").fetchall()
+        known = set(self.ACTIVE_STATES) | set(self.TERMINAL_STATES)
+        if any(state not in known for state, _ in rows):
+            return None
+        return {"schema_version": 1, "scope": "installation",
+                "submitted_count": sum(count for _, count in rows),
+                "active_count": sum(count for state, count in rows if state in self.ACTIVE_STATES)}
+
     def running_count(self, account_id=None):
         if account_id is None:
             return self.db.execute("SELECT COUNT(*) FROM calls WHERE state IN ('dispatching','running')").fetchone()[0]

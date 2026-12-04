@@ -63,6 +63,12 @@ def management(g, token, station, assets=None, lease=None, desktop=None, proxies
     async def handle(request):
         bearer(request, token)
         path = request.url.path
+        if path == "/v1/activity":
+            with g.q.transaction():
+                snapshot = g.q.activity()
+            if snapshot is None:
+                raise Error("activity_unavailable", 503)
+            return reply(snapshot)
         if path.startswith("/internal/dashboard"):
             if not assets:
                 raise Error("dashboard_unavailable", 503)
@@ -271,7 +277,7 @@ def management(g, token, station, assets=None, lease=None, desktop=None, proxies
                 q.audit(actor, "desktop_" + action, {"account_id": DEFAULT_ACCOUNT_ID})
         return reply(result)
 
-    routes = [Route(path, handle) for path in ("/overview", "/proxies", "/calls", "/audit", "/desktop",
+    routes = [Route(path, handle) for path in ("/v1/activity", "/overview", "/proxies", "/calls", "/audit", "/desktop",
               "/desktop/settings", "/desktop/assets/{asset:path}",
               "/internal/dashboard-declaration", "/internal/dashboard-index", "/internal/dashboard/{asset:path}")]
     routes.append(Route("/accounts", handle, methods=["GET", "POST"]))
