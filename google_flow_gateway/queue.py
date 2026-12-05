@@ -573,3 +573,37 @@ class Queue:
                             WHERE id=?""", (state, accepted, reserve, media, call_id))
             self.audit(actor, "reconcile", {"account_id": row["account_id"], "action": action,
                                             "call_id": call_id, "revision": revision})
+
+    def cleanup_unknown(self, owner, keys=None):
+        with self.transaction():
+            if keys is not None:
+                unique_keys = [k for k in dict.fromkeys(keys) if isinstance(k, str) and k]
+                if not unique_keys:
+                    return {"cleaned_count": 0, "rejected_operations": []}
+                placeholders = ",".join("?" for _ in unique_keys)
+                rows = self.db.execute(
+                    f"SELECT id, key, account_id, revision FROM calls "
+                    f"WHERE owner=? AND state='submission_unknown' AND key IN ({placeholders})",
+                    (owner, *unique_keys),
+                ).fetchall()
+            else:
+                rows = self.db.execute(
+                    "SELECT id, key, account_id, revision FROM calls "
+                    "WHERE owner=? AND state='submission_unknown'",
+                    (owner,),
+                ).fetchall()
+            rejected = []
+            for row in rows:
+                self.db.execute(
+                    "UPDATE calls SET revision=revision+1, state='failed', accepted=0, reserve=0, "
+                    "reason='cleaned_unknown' WHERE id=? AND state='submission_unknown'",
+                    (row["id"],),
+                )
+                self.audit("system", "cleanup_unknown", {
+                    "account_id": row["account_id"],
+                    "call_id": row["id"],
+                    "key": row["key"],
+                    "revision": row["revision"],
+                })
+                rejected.append(row["key"])
+            return {"cleaned_count": len(rejected), "rejected_operations": rejected}

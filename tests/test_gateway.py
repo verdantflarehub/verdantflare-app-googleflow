@@ -568,3 +568,28 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         job2 = dict(job1, request_id="edit-unknown")
         r2 = (await self.x.post("/v1/jobs", json=job2)).json()
         self.assertEqual((r2["state"], r2["accepted"], r2["reason_code"], r2["reserved"]), ("submission_unknown", None, "acceptance_unknown", 10))
+
+    async def test_cleanup_unknown_releases_reserve_and_isolates_owner(self):
+        self.fake.error = Error("timeout", 504)
+        res = (await self.submit("stuck-1")).json()
+        self.assertEqual((res["state"], res["accepted"]), ("submission_unknown", None))
+
+        # Cross-project caller cannot clean another project's call
+        other_headers = {
+            "Authorization": "Bearer exec-secret",
+            "X-User-Id": "u1",
+            "X-Organization-Id": "o1",
+            "X-Project-Id": "p-other",
+            "X-Project-Write": "true",
+        }
+        other_resp = await self.x.post("/v1/calls/cleanup-unknown", headers=other_headers, json={"operation_ids": ["stuck-1"]})
+        self.assertEqual(other_resp.status_code, 200, other_resp.text)
+        self.assertEqual(other_resp.json(), {"cleaned_count": 0, "rejected_operations": []})
+        self.assertEqual(self.q.find("key", "stuck-1")["state"], "submission_unknown")
+
+        # Same owner cleans and releases reserve
+        clean_resp = await self.x.post("/v1/calls/cleanup-unknown", json={"operation_ids": ["stuck-1"]})
+        self.assertEqual(clean_resp.status_code, 200, clean_resp.text)
+        self.assertEqual(clean_resp.json(), {"cleaned_count": 1, "rejected_operations": ["stuck-1"]})
+        row = self.q.find("key", "stuck-1")
+        self.assertEqual((row["state"], row["accepted"], row["reserve"], row["reason"]), ("failed", 0, 0, "cleaned_unknown"))
