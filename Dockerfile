@@ -6,7 +6,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg python3 python3-venv ffmpeg supervisor \
         xvfb openbox x11-utils x11-xserver-utils fonts-noto-cjk fonts-liberation procps \
-        libgbm1 libnss3 libatk-bridge2.0-0 libgtk-3-0 libasound2 libxss1 libxtst6 && \
+        libgbm1 libnss3 libatk-bridge2.0-0 libgtk-3-0 libasound2 libxss1 libxtst6 libatomic1 && \
     curl -fsSL "https://github.com/kasmtech/KasmVNC/releases/download/v${KASMVNC_VERSION}/${KASMVNC_DEB}" -o /tmp/kasmvnc.deb && \
     apt-get install -y --no-install-recommends /tmp/kasmvnc.deb && \
     rm -f /tmp/kasmvnc.deb && \
@@ -43,6 +43,7 @@ RUN python3 -m venv /opt/google-flow && \
     /opt/google-flow/bin/python -m pip install --no-cache-dir . && \
     /opt/google-flow/bin/python -m pip check && \
     /opt/google-flow/bin/python -c "from importlib.metadata import version; assert version('gflow-cli') == '0.115.0'" && \
+    /opt/google-flow/lib/python3.11/site-packages/playwright/driver/node --version && \
     /opt/google-flow/bin/python -m google_flow_gateway.dashboard --source dashboard-source --output dashboard && \
     rm -rf dashboard-source && \
     chown -R 1000:1000 /app /opt/google-flow
