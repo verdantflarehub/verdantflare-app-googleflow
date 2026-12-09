@@ -7,7 +7,7 @@ import httpx2
 from mcp.client.streamable_http import streamable_http_client
 from .policy import Error
 
-MODELS = {"image": {"nano2", "nano21", "nano-pro"}, "video": {"veo-lite", "veo-fast", "veo-quality", "omni-1.2-flash"}}
+MODELS = {"image": {"nano3", "nano2", "nano21", "nano-pro"}, "video": {"veo-lite", "veo-fast", "veo-quality", "omni-1.2-flash"}}
 IMAGE_UPSCALES = ("2k", "4k")
 VIDEO_MODEL_LIMITS = {
     "veo-lite": {"max_refs": 3, "max_video_refs": 0, "durations": (4, 6, 8), "upscales": ()},
