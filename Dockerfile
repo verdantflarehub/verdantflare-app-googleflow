@@ -42,7 +42,7 @@ COPY dashboard/ dashboard-source/
 RUN python3 -m venv /opt/google-flow && \
     /opt/google-flow/bin/python -m pip install --no-cache-dir . && \
     /opt/google-flow/bin/python -m pip check && \
-    /opt/google-flow/bin/python -c "from importlib.metadata import version; assert version('gflow-cli') == '0.115.0'" && \
+    /opt/google-flow/bin/python -c "from importlib.metadata import version; assert version('gflow-cli') == '0.117.0'" && \
     /opt/google-flow/lib/python3.11/site-packages/playwright/driver/node --version && \
     /opt/google-flow/bin/python -m google_flow_gateway.dashboard --source dashboard-source --output dashboard && \
     rm -rf dashboard-source && \

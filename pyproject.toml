@@ -1,9 +1,9 @@
 [project]
 name = "verdantflare-app-googleflow"
-version = "0.3.18"
+version = "0.3.19"
 requires-python = ">=3.11"
 dependencies = [
-  "gflow-cli==0.115.0", "mcp==2.3.0", "httpx==0.28.1", "httpx2==2.16.2",
+  "gflow-cli==0.117.0", "mcp==2.3.0", "httpx==0.28.1", "httpx2==2.16.2",
   "pydantic==2.13.4", "starlette==1.3.1", "uvicorn==0.52.1", "Pillow==12.3.0",
 ]
 
