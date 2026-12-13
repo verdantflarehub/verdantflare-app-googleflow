@@ -563,16 +563,30 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.g.client.catalog = _fake_catalog
 
         async def _mock_pre_send(**kwargs):
+            self.assertEqual(kwargs["max_credits"], 24)
             return refused_res
         self.g.client.generate_video_edit = _mock_pre_send
         job1 = {
             "request_id": "edit-refused",
+            "budget_limit": 24,
             "model": "omni-1.2-flash",
             "capability": "video",
             "parameters": {"prompt": "swap", "aspect": "16:9", "duration": 3, "reference_images": [idigest], "reference_videos": [vdigest]},
         }
         r1 = (await self.x.post("/v1/jobs", json=job1)).json()
         self.assertEqual((r1["state"], r1["accepted"], r1["reason_code"], r1["reserved"]), ("failed", False, "rejected", 0))
+
+        async def _mock_local(**kwargs):
+            self.assertIsNone(kwargs["max_credits"])
+            return classify_video_edit_exception(AttributeError("private-prompt"), entered_submit=False, stage="settings")
+
+        self.g.client.generate_video_edit = _mock_local
+        local = dict(job1, request_id="edit-local", budget_limit=None)
+        reply = (await self.x.post("/v1/jobs", json=local)).json()
+        self.assertEqual((reply["reason_code"], reply["reserved"]), ("edit_adapter_error", 0))
+        log = self.q.db.execute("SELECT detail FROM audit WHERE action='failed' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+        self.assertNotIn("private-prompt", log)
+        self.assertEqual(json.loads(log)["diagnostic"], {"stage": "settings", "type": "AttributeError"})
 
         async def _mock_unknown(**kwargs):
             return unknown_res

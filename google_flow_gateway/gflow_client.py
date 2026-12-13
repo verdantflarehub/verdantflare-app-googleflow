@@ -91,7 +91,7 @@ class GFlow:
             self._persist_snapshot(value)
             return dict(value)
 
-    async def generate_video_edit(self, *, prompt, video_path, reference_images, aspect, duration, output_dir):
+    async def generate_video_edit(self, *, prompt, video_path, reference_images, aspect, duration, output_dir, max_credits=None):
         from pathlib import Path
         from .video_edit import classify_video_edit_exception, generate_video_edit as _run_edit
         async with self._account_lock:
@@ -102,6 +102,7 @@ class GFlow:
                     reference_images=[Path(p) for p in reference_images],
                     aspect=aspect,
                     duration=duration,
+                    max_credits=max_credits,
                     output_dir=Path(output_dir),
                 )
             except Exception as exc:

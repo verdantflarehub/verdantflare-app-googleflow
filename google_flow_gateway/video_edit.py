@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from gflow_cli.api.client import FlowApiClient
+from gflow_cli.api.submit_policy import BrowserVisibility
 from gflow_cli.api.transports._mc_common import (
     ABORTED_BEFORE_SEND,
     ASPECT_LIGATURE,
@@ -19,10 +20,10 @@ from gflow_cli.api.transports._mc_common import (
     UPLOAD_MENU_ITEM,
     _unique_display_name,
 )
-from gflow_cli.api.transports.migrated_composer import MigratedComposer
+from gflow_cli.api.transports.migrated_composer import MigratedComposer, _refresh_credit_quote
 from gflow_cli.api.video import Mode, VideoModel
 from gflow_cli.config import get_settings
-from gflow_cli.errors import GFlowError, WireFormatError
+from gflow_cli.errors import CreditCapExceededError, GFlowError, MediaUploadRejectedError, ProfileLockedError, WireFormatError
 from gflow_cli.profile_store import resolve_profile
 
 VIDEO_EDIT_SUBMIT_RPCS = ("jIps6", *SUBMIT_RPCS)
@@ -58,7 +59,7 @@ def _video_edit_request_check(vid_id: str, img_ids: tuple[str, ...]):
     return check
 
 
-def classify_video_edit_exception(exc: BaseException, *, entered_submit: bool) -> dict:
+def classify_video_edit_exception(exc: BaseException, *, entered_submit: bool, stage: str = "prepare") -> dict:
     detail = str(exc)
     charged = getattr(exc, "charged", None)
     hint = getattr(exc, "remediation_hint", None) or ""
@@ -70,12 +71,25 @@ def classify_video_edit_exception(exc: BaseException, *, entered_submit: bool) -
         or "is missing after the prompt was typed" in detail
         or "submit button could not be found" in detail
     )
+    diagnostic = {"stage": stage, "type": type(exc).__name__}
     if pre_send:
+        if isinstance(exc, CreditCapExceededError):
+            code = "quote_unavailable" if exc.quoted is None else "credit_cap_exceeded"
+        elif isinstance(exc, ProfileLockedError):
+            code = "profile_locked"
+        elif isinstance(exc, MediaUploadRejectedError) or "upload-terms" in detail.lower():
+            code = "media_upload_rejected"
+        elif "PUBLIC_ERROR_UNUSUAL_ACTIVITY" in detail:
+            code = "unusual_activity"
+        elif not isinstance(exc, GFlowError):
+            code = "edit_adapter_error"
+        else:
+            code = "rejected"
         return {
             "status": "failed",
             "error": {
-                "code": "rejected",
-                "detail": detail,
+                "code": code,
+                "diagnostic": diagnostic,
                 "charged": "no",
                 "accepted": False,
             },
@@ -84,7 +98,7 @@ def classify_video_edit_exception(exc: BaseException, *, entered_submit: bool) -
         "status": "failed",
         "error": {
             "code": "submission_unknown",
-            "detail": detail,
+            "diagnostic": diagnostic,
             "charged": "maybe",
             "accepted": None,
         },
@@ -189,6 +203,7 @@ async def generate_video_edit(
     aspect: str,
     duration: int | None,
     output_dir: Path,
+    max_credits: int | None = None,
 ) -> dict:
     settings = get_settings()
     profile_dir = settings.profile_subdir(resolve_profile(None))
@@ -208,29 +223,38 @@ async def generate_video_edit(
     req = _EditReq()
     req.aspect = selected_aspect
     req.duration = duration
+    req.max_credits = max_credits
 
+    stage = "project"
     entered_submit = False
     try:
-        async with FlowApiClient(profile_dir=profile_dir, headless=True) as client:
+        async with FlowApiClient(profile_dir=profile_dir, visibility=BrowserVisibility.HEADLESS) as client:
             page = client._page
             proj_id = await _ensure_project_id(page)
             composer = MigratedComposer()
             await composer.ensure_editor(page, proj_id)
-            await composer.apply_video_settings(page, req)
+            stage = "settings"
+            quoted = await composer.apply_video_settings(page, req)
 
+            stage = "video_upload"
             vid_id, vid_stem = await _upload_video(page, video_path)
             img_ids: list[str] = []
             img_names: list[str] = []
+            stage = "image_upload"
             for img_path in reference_images:
                 iid, iname = await composer._upload_via_toolbar(page, proj_id, img_path)
                 img_ids.append(iid)
                 img_names.append(iname)
 
+            stage = "attach"
             await _attach_video_chip(page, composer, vid_stem)
             for idx, iname in enumerate(img_names, start=1):
                 await composer._mention_by_name(page, iname, expect_chips=idx)
             await composer.send_prompt(page, prompt, append=True)
 
+            stage = "quote_check"
+            await _refresh_credit_quote(page, max_credits, quoted)
+            stage = "submit"
             entered_submit = True
             record = await composer.submit_and_observe(
                 page,
@@ -252,6 +276,7 @@ async def generate_video_edit(
                     },
                 }
 
+            stage = "download"
             output_dir.mkdir(parents=True, exist_ok=True)
 
             async def _save(media_id: str, data: bytes) -> Path:
@@ -267,4 +292,4 @@ async def generate_video_edit(
                 "files": [str(saved)] if saved else [],
             }
     except Exception as exc:
-        return classify_video_edit_exception(exc, entered_submit=entered_submit)
+        return classify_video_edit_exception(exc, entered_submit=entered_submit, stage=stage)

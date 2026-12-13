@@ -273,6 +273,7 @@ class Gateway:
                     result = await slot_client.generate_video_edit(
                         prompt=args["prompt"],
                         video_path=vpaths[0],
+                        max_credits=payload.get("budget_limit"),
                         reference_images=paths,
                         aspect=args.get("aspect", "16:9"),
                         duration=args.get("duration"),
@@ -312,11 +313,14 @@ class Gateway:
                     reason = "upload_terms_required"
                 elif profile_locked:
                     reason = "profile_locked"
+                elif rejected and err_code in ("edit_adapter_error", "credit_cap_exceeded", "quote_unavailable"):
+                    reason = err_code
                 elif rejected:
                     reason = "rejected"
                 else:
                     reason = "acceptance_unknown"
-                self.q.outcome(row["id"], False if rejected else None, reason=reason)
+                self.q.outcome(row["id"], False if rejected else None, reason=reason,
+                               diagnostic=error.get("diagnostic") if vpaths else None)
         finally:
             self._inflight.discard(row["id"])
 

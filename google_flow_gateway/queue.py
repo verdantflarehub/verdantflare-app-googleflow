@@ -533,7 +533,7 @@ class Queue:
             )
             return chosen_id
 
-    def outcome(self, call_id, accepted, *, reason=None, media=None, spent=None):
+    def outcome(self, call_id, accepted, *, reason=None, media=None, spent=None, diagnostic=None):
         with self.transaction():
             row = self.find("id", call_id)
             if row["state"] not in ("dispatching", "running"):
@@ -554,7 +554,10 @@ class Queue:
             self.db.execute("""UPDATE calls SET state=?,accepted=?,reason=?,media=?,spent=?,reserve=? WHERE id=?""",
                             (state, accepted, reason, media or row["media"], spent or 0,
                              0 if state in ("failed", "succeeded") else row["reserve"], call_id))
-            self.audit("system", state, {"account_id": aid, "call_id": call_id, "reason": reason})
+            details = {"account_id": aid, "call_id": call_id, "reason": reason}
+            if diagnostic:
+                details["diagnostic"] = diagnostic
+            self.audit("system", state, details)
 
     def reconcile(self, call_id, revision, action, actor, media=None):
         with self.transaction():
