@@ -459,7 +459,7 @@ def execution(g, token):
             return reply(await g.any_client().catalog())
         if path == "/v1/inputs":
             digest = request.headers.get("x-content-sha256", "")
-            meta = g.media.put(await body(request, MAX_SIZE), request.headers.get("content-type"), digest)
+            meta = g.media.put(await body(request, MAX_SIZE), request.headers.get("content-type"), digest, strict_mime=True)
             with g.q.transaction():
                 g.q.db.execute("INSERT OR IGNORE INTO inputs VALUES (?,?)", (owner, digest))
             return reply(meta)

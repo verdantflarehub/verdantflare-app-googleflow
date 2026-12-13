@@ -1,4 +1,5 @@
 """Exercise the sibling Video publisher, replacing only task storage and Artifact HTTP."""
+from contextlib import nullcontext
 from dataclasses import dataclass
 import hashlib
 import json
@@ -16,12 +17,21 @@ class TaskStore:
     def __init__(self, path):
         self.path = path
 
+    def get(self, task_id):
+        record = self.read()
+        return record if record.video_task_id == task_id else None
+
     def read(self):
         return SimpleNamespace(**json.loads(self.path.read_text()))
 
-    def update(self, record, **changes):
+    def task_lock(self, task_id, *, purpose):
+        return nullcontext()
+
+    def _update_current(self, record, **changes):
         self.path.write_text(json.dumps(vars(record) | changes))
         return self.read()
+
+    update = _update_current
 
 
 def check_response_loss(test, root, stage, path):

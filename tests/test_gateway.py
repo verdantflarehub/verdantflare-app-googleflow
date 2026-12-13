@@ -241,12 +241,24 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 for n in range(limit):
                     path = "/v1/jobs" if n % 2 else "/v1/calls"
                     tasks.append(asyncio.create_task(self.submit(f"run-{limit}-{n}", path)))
-                    await asyncio.wait_for(self.fake.entered.get(), 4)
+                    if n == 0:
+                        await asyncio.wait_for(self.fake.entered.get(), 4)
+                    else:
+                        # A second admitted call waits for the same Chrome profile.
+                        async with asyncio.timeout(4):
+                            while self.q.db.execute(
+                                "SELECT count(*) FROM calls WHERE state IN ('dispatching','running')"
+                            ).fetchone()[0] < limit:
+                                await asyncio.sleep(0.01)
                 self.assertEqual((await self.submit(f"wait-{limit}", "/v1/jobs"))["state"], "pending")
-                self.assertEqual(self.fake.peak, limit)
+                self.assertEqual(self.fake.peak, 1)
             finally:
                 self.fake.gate.set()
-                await asyncio.gather(*tasks)
+                results = await asyncio.gather(*tasks)
+                self.assertEqual([r["state"] for r in results], ["succeeded"] * limit)
+                await self.g.tick()
+                while not self.fake.entered.empty():
+                    self.fake.entered.get_nowait()
 
     async def test_cross_entry_budget_and_failure_release(self):
         await self.config(concurrency=2, daily_credit_limit=5, on_unusual_activity="continue")
@@ -570,15 +582,12 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((r2["state"], r2["accepted"], r2["reason_code"], r2["reserved"]), ("submission_unknown", None, "acceptance_unknown", 10))
 
     async def test_cleanup_unknown_releases_reserve_and_isolates_owner(self):
-        self.fake.error = Error("timeout", 504)
-        res = (await self.submit("stuck-1")).json()
+        self.fake.mode = "unknown"
+        res = await self.submit("stuck-1")
         self.assertEqual((res["state"], res["accepted"]), ("submission_unknown", None))
 
         # Cross-project caller cannot clean another project's call
         other_headers = {
-            "Authorization": "Bearer exec-secret",
-            "X-User-Id": "u1",
-            "X-Organization-Id": "o1",
             "X-Project-Id": "p-other",
             "X-Project-Write": "true",
         }

@@ -21,7 +21,7 @@ class Media:
         self.root.mkdir(parents=True, exist_ok=True)
         self.probe = probe
 
-    def validate(self, data, mime, digest=None):
+    def validate(self, data, mime, digest=None, *, strict_mime=False):
         if not isinstance(data, bytes) or not 0 < len(data) <= MAX_SIZE:
             raise Error("invalid_media")
         actual = hashlib.sha256(data).hexdigest()
@@ -34,6 +34,8 @@ class Media:
                     width, height = img.size
                     actual_mime = Image.MIME.get(img.format)
                     if actual_mime not in ("image/png", "image/jpeg", "image/webp") or width * height > 40_000_000:
+                        raise ValueError()
+                    if strict_mime and actual_mime != mime:
                         raise ValueError()
                     mime = actual_mime
                     img.verify()
@@ -56,8 +58,8 @@ class Media:
             raise Error("invalid_media") from None
         return dict(sha256=actual, size=len(data), mime_type=mime, width=width, height=height, duration=duration)
 
-    def put(self, data, mime, digest=None):
-        meta = self.validate(data, mime, digest)
+    def put(self, data, mime, digest=None, *, strict_mime=False):
+        meta = self.validate(data, mime, digest, strict_mime=strict_mime)
         target = self.root / meta["sha256"]
         with NamedTemporaryFile(dir=self.root, delete=False) as tmp:
             tmp.write(data)
