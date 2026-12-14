@@ -43,6 +43,9 @@ class EditBudgetTests(unittest.IsolatedAsyncioTestCase):
                 read = stack.enter_context(patch(
                     "gflow_cli.api.transports._mc_settings_pane.read_credit_label", side_effect=quotes
                 ))
+                submit.return_value.credits_used = 17 if cap else None
+                if cap is None:
+                    composer.download.side_effect = TimeoutError("private URL")
                 started = Mock()
                 if expected == "submission_unknown":
                     async def timeout(page, **kwargs):
@@ -65,6 +68,9 @@ class EditBudgetTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(result["error"]["accepted"])
                     self.assertNotIn("sensitive", str(result))
                 elif expected == "ok":
+                    if cap is None:
+                        self.assertEqual((result["flow_media_id"], result["files"]), ("output", []))
+                    self.assertEqual(result["credits_used"], 17 if cap else None)
                     self.assertEqual(submit.await_args.kwargs["adopt_ids"], ("image",))
                 else:
                     submit.assert_not_awaited()

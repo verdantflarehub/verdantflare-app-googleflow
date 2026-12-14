@@ -54,16 +54,27 @@ async def handle_error(request, exc):
     return reply({"code": exc.code, "field": exc.field}, exc.status)
 
 
+def is_video_edit(payload):
+    return payload.get("capability") == "video" and bool(payload.get("parameters", {}).get("reference_videos"))
+
+
 def view(row, result_meta=None, account_label=None):
     if row is None:
         raise Error("not_found", 404)
     accepted = None if row["accepted"] is None else bool(row["accepted"])
     payload = json.loads(row["payload"])
     account_id = row["account_id"] if "account_id" in row.keys() else "default"
+    unknown_charge = row["reason"] == "charge_unconfirmed" or (
+        is_video_edit(payload) and (
+            row["state"] in ("submission_unknown", "dispatching")
+            or (row["state"] == "running" and row["reason"] != "charge_confirmed")
+            or (row["reason"] == "collect_timeout" and row["reserve"] > 0)
+        )
+    )
     data = dict(call_id=row["id"], request_id=row["key"], accepted=accepted, state=row["state"],
                 started=row["started"], model=payload.get("model"), capability=payload.get("capability"),
                 status=row["state"], reason_code=row["reason"], revision=row["revision"],
-                reserved=row["reserve"], credits=None if row["reason"] == "charge_unconfirmed" else row["spent"],
+                reserved=row["reserve"], credits=None if unknown_charge else row["spent"],
                 account_id=account_id)
     if account_label is not None:
         data["account_label"] = account_label
@@ -271,7 +282,7 @@ class Gateway:
             try:
                 if vpaths and payload["capability"] == "video":
                     def audit_started(started):
-                        detail = {"call_id": row["id"]}
+                        detail = {"call_id": row["id"], "account_id": chosen_id, "revision": row["revision"]}
                         for key in ("project_id", "workflow_id", "media_id"):
                             value = getattr(started, key, None)
                             if isinstance(value, str) and ID.fullmatch(value):
@@ -295,7 +306,10 @@ class Gateway:
                 result = {}
             media = result.get("flow_media_id")
             if isinstance(media, str) and ID.fullmatch(media):
-                self.q.outcome(row["id"], True, media=media)
+                if vpaths:
+                    self.q.edit_completed(row["id"], media, result.get("credits_used"))
+                else:
+                    self.q.outcome(row["id"], True, media=media)
                 await self.collect(self.q.find("id", row["id"]), result)
                 if hasattr(slot_client, "trigger_account_refresh"):
                     slot_client.trigger_account_refresh()
@@ -371,7 +385,11 @@ class Gateway:
         if upscale_status:
             meta["upscale_status"] = upscale_status
             meta["upscale_target"] = upscale
-        spent = result.get("credits_used")
+        # Download responses describe retrieval, never the cost of a prior edit.
+        if is_video_edit(payload):
+            spent = row["spent"] if row["reason"] == "charge_confirmed" else None
+        else:
+            spent = result.get("credits_used")
         confirmed = type(spent) is int and spent >= 0
         with self.q.transaction():
             current = self.q.find("id", row["id"])
@@ -382,6 +400,8 @@ class Gateway:
                               (None if confirmed else "charge_unconfirmed", spent if confirmed else 0,
                                0 if confirmed else current["reserve"], row["id"]))
             audit_detail = {"account_id": aid, "call_id": row["id"], "actual_credits": spent if confirmed else None}
+            if is_video_edit(payload):
+                audit_detail.update(media_id=current["media"], reserved=0 if confirmed else current["reserve"])
             if upscale_status:
                 audit_detail["upscale_status"] = upscale_status
                 audit_detail["upscale_target"] = upscale
@@ -393,11 +413,16 @@ class Gateway:
             current = self.q.find("id", row["id"])
             if not current or current["state"] != "running" or current["revision"] != row["revision"]:
                 return
+            edit = is_video_edit(json.loads(current["payload"]))
+            reserve = current["reserve"] if edit else 0
+            # Even a zero reservation cannot prove a zero charge.
+            reason = "charge_unconfirmed" if edit and current["reason"] != "charge_confirmed" else "collect_timeout"
             self.q.db.execute(
-                "UPDATE calls SET state='failed',reason='collect_timeout',reserve=0 WHERE id=?",
-                (row["id"],),
+                "UPDATE calls SET state='failed',reason=?,reserve=? WHERE id=?",
+                (reason, reserve, row["id"]),
             )
-            self.q.audit("system", "failed", {"account_id": aid, "call_id": row["id"], "reason": "collect_timeout"})
+            self.q.audit("system", "failed", {"account_id": aid, "call_id": row["id"],
+                                              "reason": "collect_timeout", "reserved": reserve})
         self._collect_next_at.pop(row["id"], None)
 
     async def tick(self):

@@ -71,6 +71,9 @@ def classify_video_edit_exception(exc: BaseException, *, entered_submit: bool, s
         or "is missing after the prompt was typed" in detail
         or "submit button could not be found" in detail
     )
+    # A download or poll may itself be free even when generation was billed.
+    if stage in ("wait_terminal", "download"):
+        pre_send = False
     diagnostic = {"stage": stage, "type": type(exc).__name__}
     if pre_send:
         if isinstance(exc, CreditCapExceededError):
@@ -257,6 +260,7 @@ async def generate_video_edit(
             await _refresh_credit_quote(page, max_credits, quoted)
             stage = "submit"
             entered_submit = True
+
             def note_started(started):
                 nonlocal stage
                 stage = "wait_terminal"
@@ -279,22 +283,28 @@ async def generate_video_edit(
                     "status": "failed",
                     "error": {
                         "code": "generation_failed",
-                        "detail": str(record.status),
-                        "charged": "no",
-                        "accepted": False,
+                        "diagnostic": {"stage": "wait_terminal", "type": "GenerationFailed"},
+                        "charged": "maybe",
+                        "accepted": None,
                     },
                 }
 
             stage = "download"
-            output_dir.mkdir(parents=True, exist_ok=True)
 
             async def _save(media_id: str, data: bytes) -> Path:
                 dest = output_dir / f"{media_id}.mp4"
                 await asyncio.to_thread(dest.write_bytes, data)
                 return dest
 
-            saved = await composer.download(page, record, _save)
+            try:
+                output_dir.mkdir(parents=True, exist_ok=True)
+                saved = await composer.download(page, record, _save)
+            except Exception:
+                # The generation is already complete. Let the gateway collect by media ID.
+                saved = None
+            actual = getattr(record, "credits_used", None)
             return {
+                "credits_used": actual if type(actual) is int and 0 <= actual <= 2**31 - 1 else None,
                 "status": "ok",
                 "project_id": proj_id,
                 "flow_media_id": record.media_id,

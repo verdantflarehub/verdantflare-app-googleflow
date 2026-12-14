@@ -533,6 +533,21 @@ class Queue:
             )
             return chosen_id
 
+    def edit_completed(self, call_id, media, actual):
+        """Keep the generation receipt across collection retries and restarts."""
+        confirmed = type(actual) is int and 0 <= actual <= 2**31 - 1
+        with self.transaction():
+            row = self.find("id", call_id)
+            if row["state"] != "dispatching":
+                return
+            reserve = 0 if confirmed else row["reserve"]
+            reason = "charge_confirmed" if confirmed else "charge_unconfirmed"
+            self.db.execute("""UPDATE calls SET state='running',accepted=1,media=?,reason=?,spent=?,reserve=?
+                               WHERE id=?""", (media, reason, actual if confirmed else 0, reserve, call_id))
+            self.audit("system", "running", {"account_id": row["account_id"], "call_id": call_id,
+                                             "media_id": media, "reason": reason, "reserved": reserve,
+                                             "actual_credits": actual if confirmed else None})
+
     def outcome(self, call_id, accepted, *, reason=None, media=None, spent=None, diagnostic=None):
         with self.transaction():
             row = self.find("id", call_id)

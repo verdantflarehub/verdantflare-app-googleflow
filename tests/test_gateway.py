@@ -598,10 +598,64 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         r2 = (await self.x.post("/v1/jobs", json=job2)).json()
         self.assertEqual((r2["state"], r2["accepted"], r2["reason_code"], r2["reserved"]), ("submission_unknown", None, "acceptance_unknown", 10))
 
+        self.assertIsNone(r2["credits"])
+        await self.g.tick()
+        replay = (await self.x.post("/v1/jobs", json=job2)).json()
+        self.assertEqual(replay["call_id"], r2["call_id"])
         audit = self.q.db.execute("SELECT detail FROM audit WHERE action='edit_started'").fetchall()
         self.assertEqual([json.loads(r[0]) for r in audit], [
-            {"call_id": r2["call_id"], "project_id": "project", "workflow_id": "workflow", "media_id": "output"}
+            {"call_id": r2["call_id"], "account_id": "default", "revision": 0, "project_id": "project", "workflow_id": "workflow", "media_id": "output"}
         ])
+
+        from unittest.mock import AsyncMock
+        self.g.client.generate_video_edit = AsyncMock(return_value={
+            "status": "ok", "flow_media_id": "output", "files": [str(target)], "credits_used": 7,
+        })
+        completed = (await self.x.post("/v1/jobs", json=dict(job1, request_id="edit-done"))).json()
+        self.assertEqual((completed["state"], completed["credits"], completed["reserved"]), ("succeeded", 7, 0))
+
+    async def test_edit_receipt_survives_download_and_restart(self):
+        from unittest.mock import AsyncMock, Mock
+        from google_flow_gateway.server import view
+        payload = dict(capability="video", model="omni-1.2-flash",
+                       parameters={"reference_videos": ["source"]}, budget_limit=24)
+        self.g.media.collect = Mock(return_value={"mime": "video/mp4"})
+        self.g.client.tool = AsyncMock(return_value={"path": "clip.mp4", "credits_used": 0})
+        for index, (actual, expected) in enumerate(((17, 17), (0, 0), (None, None), (False, None),
+                                                   (-1, None), ("24", None), (2**63, None))):
+            with self.subTest(actual=actual):
+                cid = self.q.intent("test", f"edit-{index}", payload)["id"]
+                self.q.admit(cid, 24, 1000)
+                self.q.edit_completed(cid, "clip", actual)
+                self.q.edit_completed(cid, "other", 99)
+                with self.subTest(stage="restart"):
+                    reopened = Queue(self.root / "q.sqlite", self.clock)
+                    row = reopened.find("id", cid)
+                    reopened.db.close()
+                    self.assertEqual(row["media"], "clip")
+                    self.assertEqual(view(row)["credits"], expected)
+                await self.g.collect(row)
+                result = view(self.q.find("id", cid))
+                reserve = 24 if expected is None else 0
+                self.assertEqual((result["state"], result["credits"], result["reserved"]),
+                                 ("succeeded", expected, reserve))
+                log = self.q.db.execute("SELECT detail FROM audit WHERE action='succeeded' ORDER BY id DESC LIMIT 1").fetchone()
+                audit = json.loads(log[0])
+                self.assertEqual((audit["actual_credits"], audit["reserved"]), (expected, reserve))
+        self.assertEqual(self.q.usage()["credits"], 17)
+        self.assertEqual(self.q.usage()["reserved"], 120)
+
+    async def test_edit_collection_timeout_keeps_unconfirmed_reserve(self):
+        from google_flow_gateway.server import view
+        payload = dict(capability="video", model="omni-1.2-flash", parameters={"reference_videos": ["source"]})
+        for index, actual in enumerate((None, 12, 0)):
+            cid = self.q.intent("test", f"timeout-{index}", payload)["id"]
+            self.q.admit(cid, 24, 1000)
+            self.q.edit_completed(cid, "clip", actual)
+            self.g._fail_collect_timeout(self.q.find("id", cid))
+            result = view(self.q.find("id", cid))
+            self.assertEqual((result["state"], result["credits"], result["reserved"]),
+                             ("failed", actual, 24 if actual is None else 0))
 
     async def test_cleanup_unknown_releases_reserve_and_isolates_owner(self):
         self.fake.mode = "unknown"
