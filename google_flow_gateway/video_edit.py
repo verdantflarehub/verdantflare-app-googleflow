@@ -204,6 +204,7 @@ async def generate_video_edit(
     duration: int | None,
     output_dir: Path,
     max_credits: int | None = None,
+    on_started=None,
 ) -> dict:
     settings = get_settings()
     profile_dir = settings.profile_subdir(resolve_profile(None))
@@ -256,13 +257,21 @@ async def generate_video_edit(
             await _refresh_credit_quote(page, max_credits, quoted)
             stage = "submit"
             entered_submit = True
+            def note_started(started):
+                nonlocal stage
+                stage = "wait_terminal"
+                if on_started is not None:
+                    on_started(started)
+
             record = await composer.submit_and_observe(
                 page,
                 poll_timeout_s=480.0,
-                on_started=None,
+                on_started=note_started,
                 project_id=proj_id,
                 submit_rpcs=VIDEO_EDIT_SUBMIT_RPCS,
-                adopt_ids=(vid_id, *img_ids),
+                # The uploaded source has its own workflow. Only the new
+                # reference images can identify an edit after a lost reply.
+                adopt_ids=tuple(img_ids),
                 request_check=_video_edit_request_check(vid_id, tuple(img_ids)),
             )
             if not record.is_done:

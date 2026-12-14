@@ -270,10 +270,20 @@ class Gateway:
             slot_output = self.output_for(chosen_id)
             try:
                 if vpaths and payload["capability"] == "video":
+                    def audit_started(started):
+                        detail = {"call_id": row["id"]}
+                        for key in ("project_id", "workflow_id", "media_id"):
+                            value = getattr(started, key, None)
+                            if isinstance(value, str) and ID.fullmatch(value):
+                                detail[key] = value
+                        with self.q.transaction():
+                            self.q.audit("system", "edit_started", detail)
+
                     result = await slot_client.generate_video_edit(
                         prompt=args["prompt"],
                         video_path=vpaths[0],
                         max_credits=payload.get("budget_limit"),
+                        on_started=audit_started,
                         reference_images=paths,
                         aspect=args.get("aspect", "16:9"),
                         duration=args.get("duration"),

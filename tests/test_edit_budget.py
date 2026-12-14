@@ -1,7 +1,7 @@
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from google_flow_gateway import video_edit as edit
 from google_flow_gateway.gflow_client import GFlow
@@ -17,6 +17,7 @@ class EditBudgetTests(unittest.IsolatedAsyncioTestCase):
             (0, [1], "credit_cap_exceeded"),
             (24, [24, 25], "credit_cap_exceeded"),
             (None, [], "ok"),
+            (24, [24, 24], "submission_unknown"),
         ):
             with self.subTest(cap=cap, quotes=quotes), ExitStack() as stack:
                 def mock(obj, name, **kwargs):
@@ -42,7 +43,14 @@ class EditBudgetTests(unittest.IsolatedAsyncioTestCase):
                 read = stack.enter_context(patch(
                     "gflow_cli.api.transports._mc_settings_pane.read_credit_label", side_effect=quotes
                 ))
+                started = Mock()
+                if expected == "submission_unknown":
+                    async def timeout(page, **kwargs):
+                        kwargs["on_started"]("observed")
+                        raise TimeoutError("sensitive")
+                    submit.side_effect = timeout
                 result = await GFlow(None).generate_video_edit(
+                    on_started=started,
                     prompt="swap", video_path="silent.mp4", reference_images=["ref.png"],
                     aspect="9:16", duration=8, output_dir=Path.cwd(), max_credits=cap,
                 )
@@ -50,8 +58,14 @@ class EditBudgetTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(read.await_count, len(quotes))
                 self.assertEqual(duration.await_args.args[2].duration, 8)
                 self.assertIn("crop_9_16", [c.kwargs.get("lig") for c in select.await_args_list])
-                if expected == "ok":
-                    self.assertEqual(submit.await_args.kwargs["adopt_ids"], ("source", "image"))
+                if expected == "submission_unknown":
+                    started.assert_called_once_with("observed")
+                    submit.assert_awaited_once()
+                    self.assertEqual(result["error"]["diagnostic"]["stage"], "wait_terminal")
+                    self.assertIsNone(result["error"]["accepted"])
+                    self.assertNotIn("sensitive", str(result))
+                elif expected == "ok":
+                    self.assertEqual(submit.await_args.kwargs["adopt_ids"], ("image",))
                 else:
                     submit.assert_not_awaited()
                     if len(quotes) == 1:

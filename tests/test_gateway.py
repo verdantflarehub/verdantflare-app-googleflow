@@ -589,11 +589,19 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(log)["diagnostic"], {"stage": "settings", "type": "AttributeError"})
 
         async def _mock_unknown(**kwargs):
+            from types import SimpleNamespace
+            kwargs["on_started"](SimpleNamespace(project_id="project", workflow_id="workflow",
+                                                 media_id="output", prompt="private-prompt"))
             return unknown_res
         self.g.client.generate_video_edit = _mock_unknown
         job2 = dict(job1, request_id="edit-unknown")
         r2 = (await self.x.post("/v1/jobs", json=job2)).json()
         self.assertEqual((r2["state"], r2["accepted"], r2["reason_code"], r2["reserved"]), ("submission_unknown", None, "acceptance_unknown", 10))
+
+        audit = self.q.db.execute("SELECT detail FROM audit WHERE action='edit_started'").fetchall()
+        self.assertEqual([json.loads(r[0]) for r in audit], [
+            {"call_id": r2["call_id"], "project_id": "project", "workflow_id": "workflow", "media_id": "output"}
+        ])
 
     async def test_cleanup_unknown_releases_reserve_and_isolates_owner(self):
         self.fake.mode = "unknown"
