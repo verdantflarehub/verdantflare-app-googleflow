@@ -91,7 +91,7 @@ class GFlow:
             self._persist_snapshot(value)
             return dict(value)
 
-    async def generate_video_edit(self, *, prompt, video_path, reference_images, aspect, duration, output_dir, max_credits=None, on_started=None):
+    async def generate_video_edit(self, *, prompt, video_path, reference_images, aspect, duration, output_dir, on_started=None):
         from pathlib import Path
         from .video_edit import classify_video_edit_exception, generate_video_edit as _run_edit
         async with self._account_lock:
@@ -102,7 +102,6 @@ class GFlow:
                     reference_images=[Path(p) for p in reference_images],
                     aspect=aspect,
                     duration=duration,
-                    max_credits=max_credits,
                     on_started=on_started,
                     output_dir=Path(output_dir),
                 )
@@ -144,10 +143,8 @@ class GFlow:
         return {"models": catalog, "tools": [item["name"] for item in tools["tools"]]}
 
     def quote(self, payload):
-        amount = self.prices.get(payload["model"], payload.get("budget_limit"))
-        if type(amount) is not int or amount < 0:
-            raise Error("cost_unknown", 409)
-        return amount
+        amount = self.prices.get(payload["model"])
+        return amount if type(amount) is int and amount >= 0 else None
 
 
 def local_session(token, port=18000, timeout=600.0):

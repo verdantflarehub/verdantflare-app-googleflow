@@ -55,7 +55,7 @@ class FakeFlow:
 
         @self.mcp.tool()
         def gflow_get_credits() -> dict:
-            return {"credits": 10000}
+            return {"credits": getattr(self, "balance", 10000)}
 
         @self.mcp.tool()
         def gflow_list_models() -> dict:
@@ -149,8 +149,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_defaults_and_invalid_fields(self):
         self.assertEqual((await self.m.get("/policy")).json(), {
-            "concurrency": 1, "min_interval_seconds": 0, "daily_submit_limit": 0, "per_job_credit_limit": 0,
-            "daily_credit_limit": 0, "on_unusual_activity": "pause", "cooldown_minutes": 0, "on_submission_unknown": "hold"})
+            "concurrency": 1, "min_interval_seconds": 0, "daily_submit_limit": 0,
+            "on_unusual_activity": "pause", "cooldown_minutes": 0, "on_submission_unknown": "hold"})
         for field, value in [("concurrency", 0), ("concurrency", -1), ("on_submission_unknown", 0), ("on_unusual_activity", 0)]:
             with self.subTest(field=field, value=value):
                 res = await self.m.put("/policy", json={field: value})
@@ -209,27 +209,33 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             await self.config(daily_submit_limit=0)
             self.assertEqual((await self.submit(f"x-{limit}"))["state"], "succeeded")
 
-    async def test_per_job_credit_thresholds_hot_reload(self):
-        for limit in (3, 6):
-            await self.config(per_job_credit_limit=limit)
-            for amount in (limit-1, limit, limit+1):
-                self.g.client.prices["nano2"] = self.fake.price = amount
-                state = (await self.submit(f"{limit}-{amount}"))["state"]
-                self.assertEqual(state, "succeeded" if amount <= limit else "failed")
-            await self.config(per_job_credit_limit=0)
-            self.assertEqual((await self.submit(f"zero-{limit}"))["state"], "succeeded")
+    async def test_quotes_without_execution_limits(self):
+        for field in ("per_job_credit_limit", "daily_credit_limit"):
+            self.assertEqual((await self.m.put("/policy", json={field: 1})).status_code, 422)
+        for field in ("budget_limit", "points", "max_credits", "price_ceiling"):
+            res = await self.x.post("/v1/calls", json=self.payload("old") | {field: None})
+            self.assertEqual(res.status_code, 422)
+        self.g.client.prices.pop("nano2", None)
+        spec = self.payload("price")
+        spec.pop("idempotency_key")
+        quote = (await self.x.post("/v1/cost", json=spec)).json()
+        self.assertEqual(quote, {"credits": None, "reason": "rate_unknown"})
+        self.assertEqual(self.q.db.execute("select count(*) from calls").fetchone()[0], 0)
+        self.assertEqual(self.fake.count, 0)
+        self.assertEqual((await self.submit("unknown"))["state"], "succeeded")
+        self.g.client.prices["nano2"] = 0
+        self.assertEqual((await self.x.post("/v1/cost", json=spec)).json(), {"credits": 0})
+        row = self.q.intent("org", "empty", spec)
+        self.assertFalse(self.q.admit(row["id"], None, 0))
+        self.assertEqual(self.q.find("id", row["id"])["reason"], "quota_exhausted")
 
-    async def test_daily_credit_thresholds_hot_reload(self):
-        for limit in (4, 7):
-            await self.m.post("/channel/reset-count")
-            await self.config(daily_credit_limit=limit)
-            for n, amount in enumerate((limit-1, 1, 1)):
-                self.g.client.prices["nano2"] = self.fake.price = amount
-                self.assertEqual((await self.submit(f"{limit}-{n}"))["state"], "succeeded" if n<2 else "failed")
-            self.assertEqual(self.q.status()["reason"], "credit_limit")
-            await self.config(daily_credit_limit=0)
-            await self.m.post("/channel/resume")
-            self.assertEqual((await self.submit(f"zero-{limit}"))["state"], "succeeded")
+    async def test_old_pending_requires_new_decision(self):
+        key, payload = self.g.normalize(self.payload("legacy"))
+        row = self.q.intent("org", key, payload | {"budget_limit": 10})
+        self.assertEqual(self.q.intent("org", key, payload)["id"], row["id"])
+        await self.g.dispatch(row)
+        self.assertEqual(self.q.find("id", row["id"])["state"], "failed")
+        self.assertEqual(self.fake.count, 0)
 
     async def test_cross_entry_concurrency_barrier(self):
         for limit in (1, 2):
@@ -261,7 +267,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                     self.fake.entered.get_nowait()
 
     async def test_cross_entry_budget_and_failure_release(self):
-        await self.config(concurrency=2, daily_credit_limit=5, on_unusual_activity="continue")
+        self.fake.balance = 5
+        await self.config(concurrency=2, on_unusual_activity="continue")
         self.fake.gate.clear()
         self.fake.mode = "403"
         task = asyncio.create_task(self.submit("first"))
@@ -563,12 +570,11 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.g.client.catalog = _fake_catalog
 
         async def _mock_pre_send(**kwargs):
-            self.assertEqual(kwargs["max_credits"], 24)
+            self.assertNotIn("max_credits", kwargs)
             return refused_res
         self.g.client.generate_video_edit = _mock_pre_send
         job1 = {
             "request_id": "edit-refused",
-            "budget_limit": 24,
             "model": "omni-1.2-flash",
             "capability": "video",
             "parameters": {"prompt": "swap", "aspect": "16:9", "duration": 3, "reference_images": [idigest], "reference_videos": [vdigest]},
@@ -577,11 +583,11 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((r1["state"], r1["accepted"], r1["reason_code"], r1["reserved"]), ("failed", False, "rejected", 0))
 
         async def _mock_local(**kwargs):
-            self.assertIsNone(kwargs["max_credits"])
+            self.assertNotIn("max_credits", kwargs)
             return classify_video_edit_exception(AttributeError("private-prompt"), entered_submit=False, stage="settings")
 
         self.g.client.generate_video_edit = _mock_local
-        local = dict(job1, request_id="edit-local", budget_limit=None)
+        local = dict(job1, request_id="edit-local")
         reply = (await self.x.post("/v1/jobs", json=local)).json()
         self.assertEqual((reply["reason_code"], reply["reserved"]), ("edit_adapter_error", 0))
         log = self.q.db.execute("SELECT detail FROM audit WHERE action='failed' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
@@ -618,7 +624,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import AsyncMock, Mock
         from google_flow_gateway.server import view
         payload = dict(capability="video", model="omni-1.2-flash",
-                       parameters={"reference_videos": ["source"]}, budget_limit=24)
+                       parameters={"reference_videos": ["source"]})
         self.g.media.collect = Mock(return_value={"mime": "video/mp4"})
         self.g.client.tool = AsyncMock(return_value={"path": "clip.mp4", "credits_used": 0})
         for index, (actual, expected) in enumerate(((17, 17), (0, 0), (None, None), (False, None),

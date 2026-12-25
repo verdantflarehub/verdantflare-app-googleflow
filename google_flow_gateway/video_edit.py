@@ -20,7 +20,7 @@ from gflow_cli.api.transports._mc_common import (
     UPLOAD_MENU_ITEM,
     _unique_display_name,
 )
-from gflow_cli.api.transports.migrated_composer import MigratedComposer, _refresh_credit_quote
+from gflow_cli.api.transports.migrated_composer import MigratedComposer
 from gflow_cli.api.video import Mode, VideoModel
 from gflow_cli.config import get_settings
 from gflow_cli.errors import CreditCapExceededError, GFlowError, MediaUploadRejectedError, ProfileLockedError, WireFormatError
@@ -206,7 +206,6 @@ async def generate_video_edit(
     aspect: str,
     duration: int | None,
     output_dir: Path,
-    max_credits: int | None = None,
     on_started=None,
 ) -> dict:
     settings = get_settings()
@@ -227,7 +226,7 @@ async def generate_video_edit(
     req = _EditReq()
     req.aspect = selected_aspect
     req.duration = duration
-    req.max_credits = max_credits
+    req.max_credits = None  # Required by gflow-cli's settings reader.
 
     stage = "project"
     entered_submit = False
@@ -238,7 +237,7 @@ async def generate_video_edit(
             composer = MigratedComposer()
             await composer.ensure_editor(page, proj_id)
             stage = "settings"
-            quoted = await composer.apply_video_settings(page, req)
+            await composer.apply_video_settings(page, req)
 
             stage = "video_upload"
             vid_id, vid_stem = await _upload_video(page, video_path)
@@ -256,8 +255,6 @@ async def generate_video_edit(
                 await composer._mention_by_name(page, iname, expect_chips=idx)
             await composer.send_prompt(page, prompt, append=True)
 
-            stage = "quote_check"
-            await _refresh_credit_quote(page, max_credits, quoted)
             stage = "submit"
             entered_submit = True
 

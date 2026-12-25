@@ -139,7 +139,10 @@ class Gateway:
         return encode([org, header(request, "x-project-id"), header(request, "x-user-id")])
 
     def normalize(self, data):
-        if set(data) - {"capability", "model", "parameters", "budget_limit", "idempotency_key", "request_id", "channel_account_id"}:
+        for key in ("budget_limit", "budget_unit", "price_ceiling", "max_credits", "points", "platform_points"):
+            if key in data:
+                raise Error("unsupported_parameter", field=key)
+        if set(data) - {"capability", "model", "parameters", "idempotency_key", "request_id", "channel_account_id"}:
             raise Error("invalid_field")
         key = data.get("idempotency_key", data.get("request_id"))
         if not isinstance(key, str) or not ID.fullmatch(key) or data.get("request_id", key) != key:
@@ -177,10 +180,7 @@ class Gateway:
         max_vrefs = VIDEO_MODEL_LIMITS[model].get("max_video_refs", 0) if kind == "video" else 0
         if not isinstance(vrefs, list) or len(vrefs) > max_vrefs or any(not isinstance(i, str) or not re.fullmatch("[a-f0-9]{64}", i) for i in vrefs):
             raise Error("invalid_field", field="reference_videos")
-        limit = data.get("budget_limit")
-        if limit is not None and (type(limit) is not int or not 0 <= limit <= 2**31-1):
-            raise Error("invalid_field", field="budget_limit")
-        norm = dict(capability=kind, model=model, parameters=args, budget_limit=limit)
+        norm = dict(capability=kind, model=model, parameters=args)
         if channel_account_id is not None:
             norm["channel_account_id"] = channel_account_id
         return key, norm
@@ -211,6 +211,9 @@ class Gateway:
             if not self.admitted():
                 raise Error("gpu_lease_lost", 503)
             payload = json.loads(row["payload"])
+            if payload.get("budget_limit") is not None:
+                self.q.reject_legacy(row["id"])
+                return
             args = payload["parameters"].copy()
             paths = self.references(row["owner"], payload)
             vpaths = self.video_references(row["owner"], payload)
@@ -293,7 +296,6 @@ class Gateway:
                     result = await slot_client.generate_video_edit(
                         prompt=args["prompt"],
                         video_path=vpaths[0],
-                        max_credits=payload.get("budget_limit"),
                         on_started=audit_started,
                         reference_images=paths,
                         aspect=args.get("aspect", "16:9"),
@@ -515,7 +517,9 @@ def execution(g, token):
             data = await object_body(request)
             key, payload = g.normalize(data if path != "/v1/cost" else data | {"request_id": "quote"})
             if path == "/v1/cost":
-                return reply({"credits": g.any_client().quote(payload)})
+                credits = g.any_client().quote(payload)
+                return reply({"credits": credits} if credits is not None else
+                             {"credits": None, "reason": "rate_unknown"})
             g.references(owner, payload)
             g.video_references(owner, payload)
             row = g.q.intent(owner, key, payload)

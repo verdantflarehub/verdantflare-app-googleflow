@@ -41,7 +41,8 @@ def check_response_loss(test, root, stage, path):
     state = {"uploads": {}, "versions": {}, "faults": 0}
     raw = path.read_bytes()
     meta = {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
-    source_info = {"kind":"task_output", "service_id":"video", "project_id":"project", "run_id":"video-task","task_id":"runtime-task"}
+    runtime_id = str(uuid4())
+    source_info = {"kind":"task_output", "service_id":"video", "project_id":"project", "run_id":"video-task","task_id":runtime_id}
 
     def respond(request):
         route = request.url.path
@@ -73,7 +74,7 @@ def check_response_loss(test, root, stage, path):
         return httpx.Response(200, json=answer)
 
     tasks = TaskStore(root / "video-task.json")
-    tasks.update(SimpleNamespace(project_id="project", video_task_id="video-task", runtime_task_id="runtime-task",
+    tasks.update(SimpleNamespace(order_id=None, project_id="project", video_task_id="video-task", runtime_task_id=runtime_id,
                                  authority={"organization_id":"org","user_id":"user"}, provider_state={}))
     transport = httpx.MockTransport(respond)
     def client(**kwargs):

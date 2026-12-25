@@ -184,7 +184,7 @@ class Queue:
             "proxy_id": row["proxy_id"] if "proxy_id" in row.keys() else "",
             "proxy_revision": int(row["proxy_revision"]) if "proxy_revision" in row.keys() else 0,
             "port": int(row["port"]),
-            "policy": json.loads(row["policy_json"]),
+            "policy": {k: v for k, v in json.loads(row["policy_json"]).items() if k in DEFAULTS},
             "pause": pause,
             "status": "disabled" if not row["enabled"] else ("paused" if pause else "active"),
             "epoch": int(row["epoch"]),
@@ -296,7 +296,8 @@ class Queue:
             return {"deleted": True, "id": account_id}
 
     def account_policy(self, account_id=DEFAULT_ACCOUNT_ID):
-        return json.loads(self._acct_row(account_id)["policy_json"])
+        stored = json.loads(self._acct_row(account_id)["policy_json"])
+        return {k: v for k, v in stored.items() if k in DEFAULTS}
 
     def configure(self, changes, actor, account_id=DEFAULT_ACCOUNT_ID):
         validate(changes)
@@ -426,7 +427,9 @@ class Queue:
         with self.transaction():
             row = self.find("key", key, owner)
             if row:
-                if row["payload"] != encode(payload):
+                previous = json.loads(row["payload"])
+                previous.pop("budget_limit", None)
+                if encode(previous) != encode(payload) and row["payload"] != encode(payload):
                     raise Error("idempotency_conflict", 409)
                 return row
             if requested_account:
@@ -445,7 +448,12 @@ class Queue:
             )
             return self.find("id", call_id)
 
-    def _can_admit_account(self, acct_row, quote, balance, cap):
+    def reject_legacy(self, call_id):
+        with self.transaction():
+            self.db.execute("""UPDATE calls SET state='failed',reason='unsupported_parameter'
+                               WHERE id=? AND state='pending'""", (call_id,))
+
+    def _can_admit_account(self, acct_row, quote, balance):
         aid = acct_row["id"]
         if not acct_row["enabled"]:
             return False, "channel_paused"
@@ -461,12 +469,8 @@ class Queue:
             return False, "busy"
         if policy["daily_submit_limit"] and usage["submits"] >= policy["daily_submit_limit"]:
             return False, "busy"
-        if cap == 0 or (cap is not None and quote > cap):
-            return False, "quota_exhausted"
-        if policy["per_job_credit_limit"] and quote > policy["per_job_credit_limit"]:
-            return False, "quota_exhausted"
-        if (quote + usage["reserved"] > balance or
-                (policy["daily_credit_limit"] and quote + usage["credits"] + usage["reserved"] > policy["daily_credit_limit"])):
+        available = balance - usage["reserved"]
+        if (quote is None and available <= 0) or (quote is not None and quote > available):
             return False, "credit_limit"
         return True, (int(acct_row["priority"]), int(running), float(last or 0.0), -(balance - usage["reserved"]), aid)
 
@@ -482,13 +486,16 @@ class Queue:
             if not row or row["state"] != "pending":
                 return None
             payload = json.loads(row["payload"])
-            cap = payload.get("budget_limit")
+            if payload.get("budget_limit") is not None:
+                self.db.execute("""UPDATE calls SET state='failed',reason='unsupported_parameter'
+                                   WHERE id=?""", (call_id,))
+                return None
             strict_id = explicit_account_id or payload.get("channel_account_id")
             if strict_id:
                 acct_row = self._acct_row(strict_id)
                 if strict_id not in balances_by_account:
                     return None
-                ok, info = self._can_admit_account(acct_row, quote, balances_by_account[strict_id], cap)
+                ok, info = self._can_admit_account(acct_row, quote, balances_by_account[strict_id])
                 if not ok:
                     if info == "credit_limit":
                         self.pause("credit_limit", call_id=call_id, account_id=strict_id)
@@ -509,7 +516,7 @@ class Queue:
                     aid = acct_row["id"]
                     if aid not in balances_by_account:
                         continue
-                    ok, info = self._can_admit_account(acct_row, quote, balances_by_account[aid], cap)
+                    ok, info = self._can_admit_account(acct_row, quote, balances_by_account[aid])
                     if ok:
                         candidates.append((info, aid))
                     else:
@@ -529,7 +536,7 @@ class Queue:
             self.db.execute(
                 """UPDATE calls SET state='dispatching',accepted=NULL,reserve=?,
                    epoch=?,started=?,attempt=attempt+1,account_id=? WHERE id=?""",
-                (quote, chosen_epoch, self.clock(), chosen_id, call_id),
+                (quote if quote is not None else 0, chosen_epoch, self.clock(), chosen_id, call_id),
             )
             return chosen_id
 

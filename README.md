@@ -33,7 +33,7 @@ python -m google_flow_gateway.runtime
 - `GOOGLE_FLOW_INTERNAL_TOKEN`、`GOOGLE_FLOW_MANAGEMENT_TOKEN` 为独立的服务令牌。`GOOGLE_FLOW_ORGANIZATION_ID`、`GOOGLE_FLOW_STATION_ID` 标识绑定范围。
 - `GOOGLE_FLOW_STATE_DIR` 存放队列、审计、发现状态和已验证缓存。`GFLOW_CLI_HOME` 存放 gflow 自有状态，`GFLOW_CLI_OUTPUT_DIR` 存放 gflow 输出。`GOOGLE_FLOW_DASHBOARD_DIR` 指向已构建的管理包。
 - `GOOGLE_FLOW_CACHE_RETENTION_HOURS` 为已验证结果缓存保留时间，默认 72 小时。
-- `GOOGLE_FLOW_MODEL_CREDITS` 为模型到单任务整数报价的 JSON 对象。缺少模型报价时，使用请求中的单笔预留上限。上游返回已生成媒体但缺少实际扣费时，媒体可读取，实际扣费显示未知并保留预算。
+- `GOOGLE_FLOW_MODEL_CREDITS` 为模型到单任务整数报价的 JSON 对象。只读接口 `/v1/cost` 按模型返回 `credits`，明确免费时返回 0，缺失费率时返回 null 和 `rate_unknown`。执行不接收预算上限，保留实际余额、提交频率和并发检查。旧限额待发任务不自动重发。上游未确认实际扣费时仍可读取媒体，实际扣费显示未知，已有预留继续保留。
 - `GOOGLE_FLOW_SCHEDULER_URL`、`GOOGLE_FLOW_SCHEDULER_TOKEN`、`GOOGLE_FLOW_PEAK_BUDGET_MIB` 配置 GPU 调度服务与显存预留。`GOOGLE_FLOW_POD_UID`、`GOOGLE_FLOW_CONTAINER_ID` 由运行环境注入。`GOOGLE_FLOW_LEASE_RECONCILE_TIMEOUT_MINUTES` 是旧租约对账上限，默认 30 分钟。
 - `GOOGLE_FLOW_DESKTOP_CONTROL` 指向镜像提供的受管桌面程序，支持 start、stop-and-wait-for-zero-gpu-processes、status、open、close、login。停止命令成功表示已核实 GPU 进程归零。后三个交互操作及 status 返回 JSON。`GOOGLE_FLOW_TURN_URLS` 与 `GOOGLE_FLOW_TURN_SECRET` 用于短期 relay 凭据。
 - `CHANNEL_DISCOVERY_ETCD_URL`、`CHANNEL_DISCOVERY_SCOPE_ID`、`CHANNEL_EXECUTION_URL`、`ETCD_USERNAME` 与 `ETCD_PASSWORD` 配置渠道发现。内部网络客户端使用直连配置。

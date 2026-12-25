@@ -4,8 +4,6 @@ DEFAULTS = {
     "concurrency": 1,
     "min_interval_seconds": 0,
     "daily_submit_limit": 0,
-    "per_job_credit_limit": 0,
-    "daily_credit_limit": 0,
     "on_unusual_activity": "pause",
     "cooldown_minutes": 0,
     "on_submission_unknown": "hold",
