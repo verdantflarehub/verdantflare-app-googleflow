@@ -51,7 +51,10 @@ def reply(data, status=200):
 
 
 async def handle_error(request, exc):
-    return reply({"code": exc.code, "field": exc.field}, exc.status)
+    data = {"code": exc.code, "field": exc.field}
+    if exc.code == "unsupported_parameter":
+        data.update(message="Update the client before submitting.", accepted=False)
+    return reply(data, exc.status)
 
 
 def is_video_edit(payload):
@@ -139,8 +142,10 @@ class Gateway:
         return encode([org, header(request, "x-project-id"), header(request, "x-user-id")])
 
     def normalize(self, data):
-        for key in ("budget_limit", "budget_unit", "price_ceiling", "max_credits", "points", "platform_points"):
-            if key in data:
+        parameters = data.get("parameters")
+        for key in ("budget_limit", "budget_unit", "price_ceiling", "max_credits", "points",
+                    "platform_points", "budget_per_call", "total_budget"):
+            if key in data or (isinstance(parameters, dict) and key in parameters):
                 raise Error("unsupported_parameter", field=key)
         if set(data) - {"capability", "model", "parameters", "idempotency_key", "request_id", "channel_account_id"}:
             raise Error("invalid_field")

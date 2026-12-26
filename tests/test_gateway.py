@@ -212,9 +212,15 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
     async def test_quotes_without_execution_limits(self):
         for field in ("per_job_credit_limit", "daily_credit_limit"):
             self.assertEqual((await self.m.put("/policy", json={field: 1})).status_code, 422)
-        for field in ("budget_limit", "points", "max_credits", "price_ceiling"):
-            res = await self.x.post("/v1/calls", json=self.payload("old") | {field: None})
-            self.assertEqual(res.status_code, 422)
+        for field in ("budget_limit", "points", "max_credits", "price_ceiling", "budget_unit",
+                      "platform_points", "budget_per_call", "total_budget"):
+            for extra in ({field: None}, {"parameters": {"prompt": "test", field: 0}}):
+                res = await self.x.post("/v1/calls", json=self.payload("old") | extra)
+                self.assertEqual(res.status_code, 422)
+                self.assertEqual(res.json()["code"], "unsupported_parameter")
+                self.assertEqual(res.json()["field"], field)
+                self.assertIn("Update", res.json()["message"])
+                self.assertFalse(res.json()["accepted"])
         self.g.client.prices.pop("nano2", None)
         spec = self.payload("price")
         spec.pop("idempotency_key")
