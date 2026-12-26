@@ -11,6 +11,7 @@ from .media import MAX_SIZE
 from .policy import Error
 from .queue import encode
 
+CLIENT_UPDATE_MESSAGE = "Update the client before submitting."
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
@@ -53,7 +54,7 @@ def reply(data, status=200):
 async def handle_error(request, exc):
     data = {"code": exc.code, "field": exc.field}
     if exc.code == "unsupported_parameter":
-        data.update(message="Update the client before submitting.", accepted=False)
+        data.update(message=CLIENT_UPDATE_MESSAGE, accepted=False)
     return reply(data, exc.status)
 
 
@@ -79,6 +80,8 @@ def view(row, result_meta=None, account_label=None):
                 status=row["state"], reason_code=row["reason"], revision=row["revision"],
                 reserved=row["reserve"], credits=None if unknown_charge else row["spent"],
                 account_id=account_id)
+    if row["reason"] == "unsupported_parameter" and payload.get("budget_limit") is not None:
+        data.update(field="budget_limit", message=CLIENT_UPDATE_MESSAGE)
     if account_label is not None:
         data["account_label"] = account_label
     if isinstance(result_meta, dict) and result_meta.get("upscale_status"):

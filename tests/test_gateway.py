@@ -22,7 +22,7 @@ from google_flow_gateway.gpu_lease import Lease
 from google_flow_gateway.management import management
 from google_flow_gateway.media import Media
 from google_flow_gateway.policy import DEFAULTS, Error
-from google_flow_gateway.queue import Queue
+from google_flow_gateway.queue import Queue, encode
 from google_flow_gateway.server import Gateway, execution
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -236,12 +236,50 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.q.find("id", row["id"])["reason"], "quota_exhausted")
 
     async def test_old_pending_requires_new_decision(self):
-        key, payload = self.g.normalize(self.payload("legacy"))
-        row = self.q.intent("org", key, payload | {"budget_limit": 10})
-        self.assertEqual(self.q.intent("org", key, payload)["id"], row["id"])
-        await self.g.dispatch(row)
-        self.assertEqual(self.q.find("id", row["id"])["state"], "failed")
-        self.assertEqual(self.fake.count, 0)
+        owner = encode(["org", "p", "user"])
+        before = self.q.usage()
+        for limit in (0, 10):
+            key, payload = self.g.normalize(self.payload(f"legacy-{limit}"))
+            row = self.q.intent(owner, key, payload | {"budget_limit": limit})
+            replay = await self.submit(key)
+            lookup = await self.x.get("/v1/calls/by-idempotency/" + key)
+            self.assertEqual(lookup.status_code, 200)
+            for receipt in (replay, lookup.json()):
+                self.assertEqual(receipt["call_id"], row["id"])
+                self.assertEqual(receipt["state"], "failed")
+                self.assertIs(receipt["accepted"], False)
+                self.assertEqual(receipt["reason_code"], "unsupported_parameter")
+                self.assertEqual(receipt["field"], "budget_limit")
+                self.assertIn("Update", receipt["message"])
+            self.assertEqual(self.q.find("id", row["id"])["payload"], row["payload"])
+        self.assertEqual(self.fake.total, 0)
+        self.assertEqual(self.q.usage(), before)
+
+    async def test_legacy_replay_preserves_unknown_reserve_and_completed_charge(self):
+        owner = encode(["org", "p", "user"])
+        for name, accepted in (("completed", True), ("unknown", None)):
+            key, payload = self.g.normalize(self.payload(name))
+            row = self.q.intent(owner, key, payload)
+            self.assertTrue(self.q.admit(row["id"], 3, 100))
+            # Restore the pre-upgrade payload on a call that already passed admission.
+            with self.q.transaction():
+                self.q.db.execute("UPDATE calls SET payload=? WHERE id=?",
+                                  (encode(payload | {"budget_limit": 8}), row["id"]))
+            self.q.outcome(row["id"], accepted, spent=3 if accepted else None)
+            original = dict(self.q.find("id", row["id"]))
+            usage = self.q.usage()
+            self.assertEqual(usage["credits"], 3)
+            self.assertEqual(usage["reserved"], 0 if accepted else 3)
+            for path in ("/v1/jobs", "/v1/calls"):
+                receipt = await self.submit(key, path)
+                self.assertEqual(receipt["call_id"], row["id"])
+                self.assertIs(receipt["accepted"], accepted)
+                self.assertEqual(receipt["reserved"], 0 if accepted else 3)
+                self.assertNotIn("field", receipt)
+                self.assertNotIn("message", receipt)
+            self.assertEqual(dict(self.q.find("id", row["id"])), original)
+            self.assertEqual(self.q.usage(), usage)
+        self.assertEqual(self.fake.total, 0)
 
     async def test_cross_entry_concurrency_barrier(self):
         for limit in (1, 2):
