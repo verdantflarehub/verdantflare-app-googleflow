@@ -1,4 +1,9 @@
 """Pure Flow model discovery and whole-order credit estimates."""
+from datetime import UTC, date, datetime
+
+from gflow_cli.api.model_catalog import retires_on
+from gflow_cli.api.video import VideoModel
+
 from .gflow_client import IMAGE_UPSCALES, MODELS, VIDEO_MODEL_LIMITS
 
 OPERATIONS = {"image.generate": "image", "image.edit": "image", "video.generate": "video"}
@@ -27,7 +32,31 @@ def invalid(field, code="invalid_argument"):
     return {"error": {"code": code, "field": field}}, 422
 
 
-def budget(data, prices):
+def available_models(kind, catalogs):
+    # No account refresh or upstream requests. Only narrow the configured set
+    # with catalogs that were already read by normal gateway operations.
+    today = datetime.now(UTC).date()
+    models = set(MODELS[kind])
+    for alias in tuple(models):
+        end = retires_on(VideoModel.from_cli(alias)) if kind == "video" else None
+        if end is not None and today >= end:
+            models.discard(alias)
+    for catalog in catalogs:
+        models.intersection_update(catalog[kind])
+        if kind == "video":
+            for alias in tuple(models):
+                end = catalog[kind][alias]
+                if end is not None:
+                    try:
+                        if today < date.fromisoformat(end):
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+                    models.discard(alias)
+    return models
+
+
+def budget(data, prices, catalogs=()):
     operation, action = data.get("operation"), data.get("action")
     spec = data.get("spec")
     for prefix, fields in (("", data), ("spec.", spec)):
@@ -37,7 +66,7 @@ def budget(data, prices):
                     return invalid(prefix + key, "unsupported_parameter")
     if not isinstance(operation, str) or operation not in OPERATIONS:
         return invalid("operation")
-    models = MODELS[OPERATIONS[operation]]
+    models = available_models(OPERATIONS[operation], catalogs)
     if action == "list":
         if set(data) != {"action", "operation"}:
             return invalid("request")

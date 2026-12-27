@@ -487,7 +487,9 @@ def execution(g, token):
                 return reply({"error": {"code": "invalid_argument", "field": "request"}}, 400)
             # Slot configuration is available even when no GPU lease is active.
             prices = getattr(g.slots, "prices", getattr(g.client, "prices", {}))
-            return reply(*budget(data, prices))
+            catalogs = [c.budget_catalog for c in g._active_clients().values()
+                        if getattr(c, "budget_catalog", None) is not None]
+            return reply(*budget(data, prices, catalogs))
         if path == "/v1/account":
             accounts_list = g.q.list_accounts()
 

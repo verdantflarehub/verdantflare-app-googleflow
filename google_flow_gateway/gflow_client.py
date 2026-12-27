@@ -136,11 +136,15 @@ class GFlow:
     async def catalog(self):
         raw = await self.tool("gflow_list_models")
         tools = await self.tool("gflow_list_tools")
-        catalog = {}
-        for kind, allowed in MODELS.items():
-            catalog[kind] = sorted({alias for item in raw[kind]["models"]
-                                    for alias in item["aliases"] if alias in allowed})
-        return {"models": catalog, "tools": [item["name"] for item in tools["tools"]]}
+        # Retain only public model metadata, never credentials or account details.
+        observed = {
+            kind: {alias: item.get("retires_on") for item in raw[kind]["models"]
+                   for alias in item["aliases"] if alias in allowed}
+            for kind, allowed in MODELS.items()
+        }
+        names = [item["name"] for item in tools["tools"]]
+        self.budget_catalog = observed
+        return {"models": {kind: sorted(entries) for kind, entries in observed.items()}, "tools": names}
 
     def quote(self, payload):
         amount = self.prices.get(payload["model"])

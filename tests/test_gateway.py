@@ -135,19 +135,43 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.x.aclose)
         self.addAsyncCleanup(self.m.aclose)
 
+    async def test_budget_observed_catalog(self):
+        from unittest.mock import patch
+        await self.g.client.catalog()
+        with patch.object(self.g.client, "tool", side_effect=AssertionError("unexpected upstream call")):
+            path = "/v1/budget"
+            listing = {"action": "list", "operation": "image.generate"}
+            rows = (await self.x.post(path, json=listing)).json()["models"]
+            self.assertEqual([r["model_id"] for r in rows], ["nano2"])
+            request = dict(listing, action="quote", model_id="nano3", count=1, spec={})
+            self.assertEqual((await self.x.post(path, json=request)).status_code, 422)
+            self.g.client.budget_catalog["video"] = {"veo-lite": "2000-01-01"}
+            listing["operation"] = "video.generate"
+            self.assertEqual((await self.x.post(path, json=listing)).json()["models"], [])
+
     async def test_budget_only_reads_model_prices(self):
         self.g.client.prices.update({"veo-lite": 10, "veo-fast": 20, "veo-quality": 100})
         self.g.admitted = lambda: False
         before = self.q.db.total_changes
         path = "/v1/budget"
         listing = {"action": "list", "operation": "video.generate"}
-        rows = (await self.x.post(path, json=listing)).json()["models"]
-        self.assertEqual({r["model_id"] for r in rows}, {"veo-lite", "veo-fast", "veo-quality", "omni-1.2-flash"})
-        for model, price in (("veo-lite", "10"), ("veo-fast", "20"), ("veo-quality", "100")):
-            req = dict(listing, action="quote", model_id=model, count=1, spec={"duration_seconds": 8})
-            result = (await self.x.post(path, json=req)).json()
-            self.assertEqual((result["unit"], result["amount"]), ("credits", price))
-        self.assertEqual((await self.x.post(path, json=dict(req, count=2))).json()["amount"], "200")
+        from datetime import UTC, datetime
+        from unittest.mock import patch
+        with patch("google_flow_gateway.budget.datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 6, tzinfo=UTC)
+            for model, price in (("veo-lite", "10"), ("veo-fast", "20"), ("veo-quality", "100")):
+                req = dict(listing, action="quote", model_id=model, count=1, spec={"duration_seconds": 8})
+                result = (await self.x.post(path, json=req)).json()
+                self.assertEqual((result["unit"], result["amount"]), ("credits", price))
+            self.assertEqual((await self.x.post(path, json=dict(req, count=2))).json()["amount"], "200")
+            clock.now.return_value = datetime(2026, 12, 7, tzinfo=UTC)
+            rows = (await self.x.post(path, json=listing)).json()["models"]
+            self.assertEqual({r["model_id"] for r in rows}, {"veo-lite", "omni-1.2-flash"})
+            for model in ("veo-fast", "veo-quality"):
+                denied = await self.x.post(path, json=dict(req, model_id=model))
+                self.assertEqual(denied.status_code, 422)
+                self.assertEqual(denied.json()["error"]["code"], "capability_not_supported")
+        req["model_id"] = "veo-lite"
         for spec in ({"duration_seconds": 5}, {"duration_seconds": 8, "reference_count": True},
                      {"duration_seconds": 8, "approval": None}, {"prompt": "x"}):
             self.assertEqual((await self.x.post(path, json=dict(req, spec=spec))).status_code, 422)
