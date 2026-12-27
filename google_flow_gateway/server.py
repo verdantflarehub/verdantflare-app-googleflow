@@ -6,6 +6,7 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from .budget import budget
 from .gflow_client import IMAGE_UPSCALES, MODELS, VIDEO_MODEL_LIMITS
 from .media import MAX_SIZE
 from .policy import Error
@@ -471,9 +472,22 @@ def execution(g, token):
     async def handle(request):
         if request.url.path == "/health":
             return reply({"status": "ok"})
-        bearer(request, token)
-        owner = g.owner(request)
         path = request.url.path
+        try:
+            bearer(request, token)
+            owner = g.owner(request)
+        except Error as exc:
+            if path == "/v1/budget":
+                return reply({"error": {"code": "forbidden"}}, exc.status)
+            raise
+        if path == "/v1/budget":
+            try:
+                data = await object_body(request)
+            except Error:
+                return reply({"error": {"code": "invalid_argument", "field": "request"}}, 400)
+            # Slot configuration is available even when no GPU lease is active.
+            prices = getattr(g.slots, "prices", getattr(g.client, "prices", {}))
+            return reply(*budget(data, prices))
         if path == "/v1/account":
             accounts_list = g.q.list_accounts()
 
@@ -567,7 +581,7 @@ def execution(g, token):
 
     reads = ["/health", "/v1/account", "/v1/models", "/v1/capabilities", "/v1/jobs/{value}",
              "/v1/jobs/{value}/content", "/v1/calls/by-idempotency/{value}", "/v1/calls/{value}", "/v1/calls/{value}/result"]
-    writes = ["/v1/jobs", "/v1/calls", "/v1/calls/cleanup-unknown", "/v1/cost"]
+    writes = ["/v1/jobs", "/v1/calls", "/v1/calls/cleanup-unknown", "/v1/cost", "/v1/budget"]
     return Starlette(routes=[Route(path, handle) for path in reads] +
                      [Route(path, handle, methods=["POST"]) for path in writes] +
                      [Route("/v1/inputs", handle, methods=["PUT"])], exception_handlers={Error: handle_error})

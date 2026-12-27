@@ -135,6 +135,27 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.x.aclose)
         self.addAsyncCleanup(self.m.aclose)
 
+    async def test_budget_only_reads_model_prices(self):
+        self.g.client.prices.update({"veo-lite": 10, "veo-fast": 20, "veo-quality": 100})
+        self.g.admitted = lambda: False
+        before = self.q.db.total_changes
+        path = "/v1/budget"
+        listing = {"action": "list", "operation": "video.generate"}
+        rows = (await self.x.post(path, json=listing)).json()["models"]
+        self.assertEqual({r["model_id"] for r in rows}, {"veo-lite", "veo-fast", "veo-quality", "omni-1.2-flash"})
+        for model, price in (("veo-lite", "10"), ("veo-fast", "20"), ("veo-quality", "100")):
+            req = dict(listing, action="quote", model_id=model, count=1, spec={"duration_seconds": 8})
+            result = (await self.x.post(path, json=req)).json()
+            self.assertEqual((result["unit"], result["amount"]), ("credits", price))
+        self.assertEqual((await self.x.post(path, json=dict(req, count=2))).json()["amount"], "200")
+        for spec in ({"duration_seconds": 5}, {"duration_seconds": 8, "reference_count": True},
+                     {"duration_seconds": 8, "approval": None}, {"prompt": "x"}):
+            self.assertEqual((await self.x.post(path, json=dict(req, spec=spec))).status_code, 422)
+        edit = dict(req, operation="image.edit", model_id="nano3", spec={"reference_count": 1})
+        self.assertIsNone((await self.x.post(path, json=edit)).json()["amount"])
+        self.assertEqual((await self.x.post(path, json=listing, headers={"x-project-write": "false"})).status_code, 403)
+        self.assertEqual(self.q.db.total_changes, before)
+
     def payload(self, key, path="/v1/calls"):
         return {"idempotency_key" if path == "/v1/calls" else "request_id": key,
                 "model": "nano2", "capability": "image", "parameters": {"prompt": "test"}}
