@@ -147,7 +147,8 @@ class Gateway:
     def normalize(self, data):
         parameters = data.get("parameters")
         for key in ("budget_limit", "budget_unit", "price_ceiling", "max_credits", "points",
-                    "platform_points", "budget_per_call", "total_budget"):
+                    "platform_points", "budget_per_call", "total_budget",
+                    "budget", "quote_id", "approval", "approved", "approval_id", "budget_approved"):
             if key in data or (isinstance(parameters, dict) and key in parameters):
                 raise Error("unsupported_parameter", field=key)
         if set(data) - {"capability", "model", "parameters", "idempotency_key", "request_id", "channel_account_id"}:

@@ -213,7 +213,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         for field in ("per_job_credit_limit", "daily_credit_limit"):
             self.assertEqual((await self.m.put("/policy", json={field: 1})).status_code, 422)
         for field in ("budget_limit", "points", "max_credits", "price_ceiling", "budget_unit",
-                      "platform_points", "budget_per_call", "total_budget"):
+                      "platform_points", "budget_per_call", "total_budget",
+                      "budget", "quote_id", "approval", "approved", "approval_id", "budget_approved"):
             for extra in ({field: None}, {"parameters": {"prompt": "test", field: 0}}):
                 res = await self.x.post("/v1/calls", json=self.payload("old") | extra)
                 self.assertEqual(res.status_code, 422)
