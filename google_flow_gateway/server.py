@@ -469,12 +469,19 @@ class Gateway:
 
 
 def execution(g, token):
+    import os
+    from .quote_access import QuoteAccess
+    access = QuoteAccess(os.environ, "GOOGLE_FLOW", token)
     async def handle(request):
         if request.url.path == "/health":
             return reply({"status": "ok"})
         path = request.url.path
         try:
-            bearer(request, token)
+            dedicated = access.identity(request)
+            if not dedicated:
+                bearer(request, token)
+                if path == "/v1/budget" and access.shared == "false":
+                    raise Error("forbidden", 403)
             owner = g.owner(request)
         except Error as exc:
             if path == "/v1/budget":
@@ -485,11 +492,20 @@ def execution(g, token):
                 data = await object_body(request)
             except Error:
                 return reply({"error": {"code": "invalid_argument", "field": "request"}}, 400)
+            op = data.get("operation")
+            caller = {"image.generate": "image-mcp", "image.edit": "image-mcp",
+                      "video.generate": "video-mcp"}.get(op) if isinstance(op, str) else None
+            asserted = request.headers.getlist("x-caller-id")
+            if (dedicated and dedicated != caller) or (asserted and asserted != [caller]):
+                access.record(dedicated or caller, dedicated, 403)
+                return reply({"error": {"code": "forbidden"}}, 403)
             # Slot configuration is available even when no GPU lease is active.
             prices = getattr(g.slots, "prices", getattr(g.client, "prices", {}))
             catalogs = [c.budget_catalog for c in g._active_clients().values()
                         if getattr(c, "budget_catalog", None) is not None]
-            return reply(*budget(data, prices, catalogs))
+            result, status = budget(data, prices, catalogs)
+            access.record(caller, dedicated, status)
+            return reply(result, status)
         if path == "/v1/account":
             accounts_list = g.q.list_accounts()
 
