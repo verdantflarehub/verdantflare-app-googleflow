@@ -166,12 +166,27 @@ class GFlow:
         raw = await self.tool("gflow_list_models")
         tools = await self.tool("gflow_list_tools")
         # Retain only public model metadata, never credentials or account details.
-        observed = {
-            kind: {alias: item.get("retires_on") for item in raw[kind]["models"]
-                   for alias in item["aliases"] if alias in allowed}
-            for kind, allowed in MODELS.items()
-        }
-        names = [item["name"] for item in tools["tools"]]
+        # A tool can return an error object instead of a catalog. Keep the last
+        # complete snapshot and let the scheduler try other eligible accounts.
+        def rows(obj, field):
+            value = obj.get(field) if isinstance(obj, dict) else None
+            if not isinstance(value, list) or not all(isinstance(row, dict) for row in value):
+                raise Error("channel_unavailable", 503)
+            return value
+
+        observed = {}
+        for kind, allowed in MODELS.items():
+            observed[kind] = {}
+            for item in rows(raw.get(kind), "models"):
+                aliases = item.get("aliases")
+                if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
+                    raise Error("channel_unavailable", 503)
+                for alias in aliases:
+                    if alias in allowed:
+                        observed[kind][alias] = item.get("retires_on")
+        names = [item.get("name") for item in rows(tools, "tools")]
+        if not all(isinstance(name, str) and name for name in names):
+            raise Error("channel_unavailable", 503)
         self.budget_catalog = observed
         return {"models": {kind: sorted(available_models(kind, (observed,))) for kind in observed}, "tools": names}
 

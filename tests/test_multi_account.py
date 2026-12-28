@@ -268,6 +268,40 @@ class MultiAccountTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.q.usage(), before)
         self.assertEqual(self.clients[other].calls, [])
 
+    async def test_incomplete_catalog_is_isolated_before_reserving(self):
+        from unittest.mock import AsyncMock
+        from google_flow_gateway.gflow_client import GFlow
+
+        other = self.q.create_account({"label": "second", "priority": 500}, "admin")["id"]
+        self.clients[other] = FakeAccountClient(other)
+        client = GFlow(None)
+        previous = {"image": {"nano2": None}, "video": {"veo-lite": None}}
+        client.budget_catalog = previous
+        self.clients["default"].catalog = client.catalog
+        valid = {"image": {"models": []}, "video": {"models": [{"aliases": ["veo-lite"]}]}}
+        payload = {"capability": "video", "model": "veo-lite", "parameters": {"prompt": "test"}}
+        pinned = self.q.intent("u1", "pinned", dict(payload, channel_account_id="default"))
+        for models, tools in [
+            ({"error": {}}, {"tools": []}),
+            (dict(valid, video={"models": [{"aliases": "veo-lite"}]}), {"tools": []}),
+            (valid, {"tools": [{}]}),
+        ]:
+            client.tool = AsyncMock(side_effect=[models, tools])
+            with self.assertRaises(Error) as caught:
+                await self.gw.dispatch(pinned)
+            self.assertEqual(caught.exception.code, "channel_unavailable")
+            self.assertIs(client.budget_catalog, previous)
+            current = self.q.find("id", pinned["id"])
+            self.assertEqual((current["state"], current["reserve"]), ("pending", 0))
+        self.assertEqual(self.clients[other].calls, [])
+        client.tool = AsyncMock(side_effect=[{"error": {}}, {"tools": []}])
+        row = self.q.intent("u1", "automatic", payload)
+        await self.gw.dispatch(row)
+        await self.gw.dispatch(self.q.intent("u1", "automatic", payload))
+        self.assertEqual(self.q.find("id", row["id"])["account_id"], other)
+        self.assertEqual(self.clients["default"].calls, [])
+        self.assertEqual(sum(name == "gflow_generate_video" for name, _ in self.clients[other].calls), 1)
+
     async def test_dispatch_skips_unavailable_first_catalog(self):
         from unittest.mock import AsyncMock
         other = self.q.create_account({"label": "second", "priority": 500}, "admin")["id"]
