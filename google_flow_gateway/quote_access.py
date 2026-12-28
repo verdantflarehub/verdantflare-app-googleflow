@@ -6,12 +6,13 @@ import logging
 class QuoteAccess:
     def __init__(self, env, prefix, *reserved):
         self.channel = prefix
-        self.shared = env.get(prefix + "_BUDGET_SHARED_ENABLED", "true")
+        keys = (prefix + "_IMAGE_BUDGET_TOKEN", prefix + "_VIDEO_BUDGET_TOKEN")
+        unbound = all(k not in env for k in keys)
+        self.shared = env.get(prefix + "_BUDGET_SHARED_ENABLED", "true" if unbound else "false")
         if self.shared not in ("true", "false"):
             raise ValueError("invalid_budget_compatibility")
-        keys = (prefix + "_IMAGE_BUDGET_TOKEN", prefix + "_VIDEO_BUDGET_TOKEN")
         self.secrets = {}
-        if self.shared == "true" and all(k not in env for k in keys):
+        if self.shared == "true" and unbound:
             return
         used = set(reserved)
         used.update(value for key, value in env.items() if key.endswith("_TOKEN") and key not in keys)

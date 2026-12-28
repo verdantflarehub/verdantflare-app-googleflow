@@ -135,6 +135,28 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.x.aclose)
         self.addAsyncCleanup(self.m.aclose)
 
+    async def test_budget_dedicated_pair_retires_shared_token(self):
+        from unittest.mock import patch
+        import os
+
+        keys = {role: secrets.token_hex(32) for role in ("image", "video")}
+        env = {"GOOGLE_FLOW_" + role.upper() + "_BUDGET_TOKEN": key for role, key in keys.items()}
+        token = secrets.token_hex(32)
+        with patch.dict(os.environ, env, clear=True):
+            app = execution(self.g, token)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     headers=self.x.headers) as api:
+            for role, other in (("image", "video"), ("video", "image")):
+                body = {"action": "list", "operation": role + ".generate"}
+                for secret, expected in ((keys[role], 200), (keys[other], 403), (token, 403)):
+                    headers = {"Authorization": "Bearer " + secret, "X-Caller-Id": role + "-mcp"}
+                    result = await api.post("/v1/budget", headers=headers, json=body)
+                    self.assertEqual(result.status_code, expected)
+                headers = {"Authorization": "Bearer " + keys[role]}
+                self.assertEqual((await api.post("/v1/calls", headers=headers, json={})).status_code, 401)
+            self.assertEqual(self.q.db.execute("select count(*) from calls").fetchone()[0], 0)
+            self.assertEqual(self.fake.count, 0)
+
     async def test_budget_observed_catalog(self):
         from unittest.mock import patch
         await self.g.client.catalog()
@@ -270,13 +292,16 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.g.client.prices.pop("nano2", None)
         spec = self.payload("price")
         spec.pop("idempotency_key")
-        quote = (await self.x.post("/v1/cost", json=spec)).json()
-        self.assertEqual(quote, {"credits": None, "reason": "rate_unknown"})
+        self.assertEqual((await self.x.post("/v1/cost", json=spec)).status_code, 404)
+        inquiry = dict(action="quote", operation="image.generate", model_id="nano2", count=1, spec={})
+        quote = (await self.x.post("/v1/budget", json=inquiry)).json()
+        self.assertEqual((quote["status"], quote["amount"], quote["reason"]), ("unknown", None, "rate_unknown"))
         self.assertEqual(self.q.db.execute("select count(*) from calls").fetchone()[0], 0)
         self.assertEqual(self.fake.count, 0)
         self.assertEqual((await self.submit("unknown"))["state"], "succeeded")
         self.g.client.prices["nano2"] = 0
-        self.assertEqual((await self.x.post("/v1/cost", json=spec)).json(), {"credits": 0})
+        zero = (await self.x.post("/v1/budget", json=inquiry)).json()
+        self.assertEqual((zero["status"], zero["unit"], zero["amount"]), ("estimated", "credits", "0"))
         row = self.q.intent("org", "empty", spec)
         self.assertFalse(self.q.admit(row["id"], None, 0))
         self.assertEqual(self.q.find("id", row["id"])["reason"], "quota_exhausted")

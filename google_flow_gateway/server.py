@@ -556,11 +556,7 @@ def execution(g, token):
                         raise Error("invalid_field", field="operation_ids")
                 return reply(g.q.cleanup_unknown(owner, op_ids))
             data = await object_body(request)
-            key, payload = g.normalize(data if path != "/v1/cost" else data | {"request_id": "quote"})
-            if path == "/v1/cost":
-                credits = g.any_client().quote(payload)
-                return reply({"credits": credits} if credits is not None else
-                             {"credits": None, "reason": "rate_unknown"})
+            key, payload = g.normalize(data)
             g.references(owner, payload)
             g.video_references(owner, payload)
             row = g.q.intent(owner, key, payload)
@@ -599,7 +595,7 @@ def execution(g, token):
 
     reads = ["/health", "/v1/account", "/v1/models", "/v1/capabilities", "/v1/jobs/{value}",
              "/v1/jobs/{value}/content", "/v1/calls/by-idempotency/{value}", "/v1/calls/{value}", "/v1/calls/{value}/result"]
-    writes = ["/v1/jobs", "/v1/calls", "/v1/calls/cleanup-unknown", "/v1/cost", "/v1/budget"]
+    writes = ["/v1/jobs", "/v1/calls", "/v1/calls/cleanup-unknown", "/v1/budget"]
     return Starlette(routes=[Route(path, handle) for path in reads] +
                      [Route(path, handle, methods=["POST"]) for path in writes] +
                      [Route("/v1/inputs", handle, methods=["PUT"])], exception_handlers={Error: handle_error})
