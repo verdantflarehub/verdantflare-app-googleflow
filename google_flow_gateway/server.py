@@ -269,10 +269,12 @@ class Gateway:
             results = await asyncio.gather(*(_fetch_balance(aid) for aid in target_ids), return_exceptions=True)
             balances = {}
             unauthorized_ids = []
+            unavailable = None
             for aid, res in zip(target_ids, results):
                 if isinstance(res, Error):
                     if requested_acct:
                         raise res
+                    unavailable = res
                     continue
                 if isinstance(res, BaseException):
                     raise res
@@ -289,14 +291,37 @@ class Gateway:
                     raise Error("authorization_required", 403)
                 raise Error("channel_unavailable", 503)
 
-            first_client = self.client_for(next(iter(balances)))
-            catalog = await first_client.catalog()
-            if payload["model"] not in catalog["models"][payload["capability"]]:
+            # The queue may prefer a different account by load or balance.
+            # Verify each candidate before allowing it to reserve credits.
+            async def supports_model(aid):
+                client = active_clients.get(aid)
+                if client is None:
+                    raise Error("channel_unavailable", 503)
+                catalog = await client.catalog()
+                return payload["model"] in catalog["models"][payload["capability"]]
+
+            checks = await asyncio.gather(*(supports_model(aid) for aid in balances), return_exceptions=True)
+            live = self._active_clients()
+            eligible = {}
+            for aid, result in zip(balances, checks):
+                if isinstance(result, Error):
+                    unavailable = result
+                elif isinstance(result, BaseException):
+                    raise result
+                elif live.get(aid) is not active_clients[aid]:
+                    unavailable = Error("channel_unavailable", 503)
+                elif result:
+                    eligible[aid] = balances[aid]
+            if not eligible:
+                if unavailable is not None:
+                    raise unavailable
                 raise Error("capability_not_supported")
-            quote = first_client.quote(payload)
+            # All slots use the same channel model price map.
+            quote = live[next(iter(eligible))].quote(payload)
             if not self.admitted():
                 raise Error("gpu_lease_lost", 503)
-            chosen_id = self.q.admit_multi(row["id"], quote, balances, explicit_account_id=requested_acct)
+            chosen_id = self.q.admit_multi(row["id"], quote, eligible, explicit_account_id=requested_acct,
+                                           candidates_complete=unavailable is None)
             if not chosen_id:
                 return
             slot_client = self.client_for(chosen_id)

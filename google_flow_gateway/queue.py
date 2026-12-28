@@ -479,7 +479,7 @@ class Queue:
         aid = account_id or DEFAULT_ACCOUNT_ID
         return self.admit_multi(call_id, quote, {aid: balance}, explicit_account_id=aid) is not None
 
-    def admit_multi(self, call_id, quote, balances_by_account, explicit_account_id=None):
+    def admit_multi(self, call_id, quote, balances_by_account, explicit_account_id=None, *, candidates_complete=True):
         """Atomically select and bind the best eligible account (or strict explicit account) for a pending call."""
         with self.transaction():
             row = self.find("id", call_id)
@@ -522,8 +522,9 @@ class Queue:
                     else:
                         terminal_reasons.append((aid, info))
                 if not candidates:
-                    # Only fail immediately if all known-balance accounts failed due to hard quota/credit limits (not transient busy)
-                    if terminal_reasons and all(r in ("quota_exhausted", "credit_limit") for _, r in terminal_reasons):
+                    # A missing balance or catalog can still hide an eligible account.
+                    if candidates_complete and terminal_reasons and all(
+                            r in ("quota_exhausted", "credit_limit") for _, r in terminal_reasons):
                         for aid, r in terminal_reasons:
                             if r == "credit_limit":
                                 self.pause("credit_limit", call_id=call_id, account_id=aid)

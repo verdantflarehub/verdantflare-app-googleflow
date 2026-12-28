@@ -226,6 +226,64 @@ class MultiAccountTests(unittest.IsolatedAsyncioTestCase):
         chosen3 = self.q.admit_multi(r3["id"], 10, {"default": 100, a2: 500, a3: 1000})
         self.assertEqual(chosen3, a3)
 
+    async def test_dispatch_checks_each_candidates_model(self):
+        from unittest.mock import AsyncMock
+        self.q.update_account("default", {"priority": 10}, "admin")
+        other = self.q.create_account({"label": "second", "priority": 1}, "admin")["id"]
+        self.clients[other] = FakeAccountClient(other)
+        unavailable = AsyncMock(return_value={"models": {"video": []}})
+        self.clients[other].catalog = unavailable
+        request = {"capability": "video", "model": "veo-lite", "parameters": {"prompt": "test"}}
+        strict = self.q.intent("u1", "strict", request | {"channel_account_id": other})
+        with self.assertRaises(Error) as error:
+            await self.gw.dispatch(strict)
+        self.assertEqual(error.exception.code, "capability_not_supported")
+        self.assertEqual(self.q.find("id", strict["id"])["reserve"], 0)
+        self.assertEqual(self.clients["default"].calls, [])
+        row = self.q.intent("u1", "auto", request)
+        await self.gw.dispatch(row)
+        current = self.q.find("id", row["id"])
+        self.assertEqual(current["account_id"], "default")
+        self.assertEqual(self.clients[other].calls, [])
+        calls = list(self.clients["default"].calls)
+        self.assertEqual(sum(name == "gflow_generate_video" for name, _ in calls), 1)
+        await self.gw.dispatch(current)
+        self.assertEqual(self.clients["default"].calls, calls)
+        self.assertEqual(unavailable.await_count, 2)
+
+    async def test_busy_account_cannot_spill_to_unsupported_model(self):
+        from unittest.mock import AsyncMock
+        self.q.update_account("default", {"priority": 10}, "admin")
+        other = self.q.create_account({"label": "second", "priority": 20}, "admin")["id"]
+        self.clients[other] = FakeAccountClient(other)
+        self.clients[other].catalog = AsyncMock(return_value={"models": {"video": []}})
+        request = {"capability": "video", "model": "veo-lite", "parameters": {"prompt": "test"}}
+        busy = self.q.intent("u1", "busy", request)
+        self.assertTrue(self.q.admit(busy["id"], 10, 100))
+        before = self.q.usage()
+        row = self.q.intent("u1", "waiting", request)
+        await self.gw.dispatch(row)
+        current = self.q.find("id", row["id"])
+        self.assertEqual((current["state"], current["reserve"]), ("pending", 0))
+        self.assertEqual(self.q.usage(), before)
+        self.assertEqual(self.clients[other].calls, [])
+
+    async def test_dispatch_skips_unavailable_first_catalog(self):
+        from unittest.mock import AsyncMock
+        other = self.q.create_account({"label": "second", "priority": 500}, "admin")["id"]
+        self.clients[other] = FakeAccountClient(other, credits=0)
+        self.clients["default"].catalog = AsyncMock(side_effect=Error("channel_unavailable", 503))
+        row = self.q.intent("u1", "fallback", {
+            "capability": "video", "model": "veo-lite", "parameters": {"prompt": "test"}})
+        await self.gw.dispatch(row)
+        current = self.q.find("id", row["id"])
+        self.assertEqual((current["state"], current["reserve"]), ("pending", 0))
+        self.assertEqual(self.q.status(other)["status"], "active")
+        self.clients[other].credits = 100
+        await self.gw.dispatch(current)
+        self.assertEqual(self.q.find("id", row["id"])["account_id"], other)
+        self.assertEqual(self.clients["default"].calls, [])
+
     def test_explicit_channel_account_id_strict_binding(self):
         a2 = self.q.create_account({"label": "指定账号", "priority": 500}, "admin")["id"]
         self.clients[a2] = FakeAccountClient(a2, credits=100)
