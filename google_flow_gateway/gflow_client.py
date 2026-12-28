@@ -3,6 +3,11 @@ import asyncio
 import json
 import time
 from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime
+
+from gflow_cli.api.model_catalog import retires_on
+from gflow_cli.api.video import VideoModel
+
 import httpx2
 from mcp.client.streamable_http import streamable_http_client
 from .policy import Error
@@ -16,6 +21,30 @@ VIDEO_MODEL_LIMITS = {
     "omni-1.2-flash": {"max_refs": 7, "max_video_refs": 1, "durations": (3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), "upscales": ("1080p",)},
 }
 UNAUTHENTICATED_STATUSES = {"unauthenticated", "not_authenticated", "expired", "signed_out", "logged_out"}
+
+
+def available_models(kind, catalogs):
+    # No account refresh or upstream requests. Only narrow the configured set
+    # with catalogs that were already read by normal gateway operations.
+    today = datetime.now(UTC).date()
+    models = set(MODELS[kind])
+    for alias in tuple(models):
+        end = retires_on(VideoModel.from_cli(alias)) if kind == "video" else None
+        if end is not None and today >= end:
+            models.discard(alias)
+    for catalog in catalogs:
+        models.intersection_update(catalog[kind])
+        if kind == "video":
+            for alias in tuple(models):
+                end = catalog[kind][alias]
+                if end is not None:
+                    try:
+                        if today < date.fromisoformat(end):
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+                    models.discard(alias)
+    return models
 
 
 class GFlow:
@@ -144,7 +173,7 @@ class GFlow:
         }
         names = [item["name"] for item in tools["tools"]]
         self.budget_catalog = observed
-        return {"models": {kind: sorted(entries) for kind, entries in observed.items()}, "tools": names}
+        return {"models": {kind: sorted(available_models(kind, (observed,))) for kind in observed}, "tools": names}
 
     def quote(self, payload):
         amount = self.prices.get(payload["model"])

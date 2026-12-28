@@ -7,7 +7,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from .budget import budget
-from .gflow_client import IMAGE_UPSCALES, MODELS, VIDEO_MODEL_LIMITS
+from .gflow_client import IMAGE_UPSCALES, MODELS, VIDEO_MODEL_LIMITS, available_models
 from .media import MAX_SIZE
 from .policy import Error
 from .queue import encode
@@ -566,6 +566,14 @@ def execution(g, token):
                 return reply(g.q.cleanup_unknown(owner, op_ids))
             data = await object_body(request, reject_duplicates=True)
             key, payload = g.normalize(data)
+            if payload["capability"] == "video" and g.q.find("key", key, owner) is None:
+                # Reject known retirements before creating a pending intent. A missing
+                # alias on another account is not evidence of a retirement.
+                model = payload["model"]
+                observed = (c.budget_catalog for c in g._active_clients().values()
+                            if model in (getattr(c, "budget_catalog", None) or {}).get("video", {}))
+                if model not in available_models("video", observed):
+                    raise Error("capability_not_supported")
             g.references(owner, payload)
             g.video_references(owner, payload)
             row = g.q.intent(owner, key, payload)

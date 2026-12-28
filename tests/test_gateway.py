@@ -60,7 +60,7 @@ class FakeFlow:
         @self.mcp.tool()
         def gflow_list_models() -> dict:
             return {"image": {"models": [{"aliases": ["nano2", "unlisted"]}]},
-                    "video": {"models": [{"aliases": ["veo-fast"]}]}}
+                    "video": {"models": [{"aliases": ["veo-lite"]}]}}
 
         @self.mcp.tool()
         def gflow_list_tools() -> dict:
@@ -157,6 +157,52 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.q.db.execute("select count(*) from calls").fetchone()[0], 0)
             self.assertEqual(self.fake.count, 0)
 
+    async def test_retired_aliases_excluded_from_preflight_and_budget(self):
+        from datetime import UTC, datetime
+        from unittest.mock import patch
+        raw = {"image": {"models": [{"aliases": ["nano2"]}]},
+               "video": {"models": [{"aliases": ["veo-fast", "veo-quality"]},
+                                    {"aliases": ["veo-lite"], "retires_on": "2026-12-08"},
+                                    {"aliases": ["omni-1.2-flash"]}]}}
+        listing = {"operation": "video.generate", "action": "list"}
+        with patch.object(self.g.client, "tool", side_effect=[raw, {"tools": []}] * 3), \
+                patch("google_flow_gateway.gflow_client.datetime") as clock:
+            for day, expected in ((6, ["omni-1.2-flash", "veo-fast", "veo-lite", "veo-quality"]),
+                                  (7, ["omni-1.2-flash", "veo-lite"]), (8, ["omni-1.2-flash"])):
+                clock.now.return_value = datetime(2026, 12, day, tzinfo=UTC)
+                catalog = (await self.x.get("/v1/capabilities")).json()["models"]
+                self.assertEqual(catalog["video"], expected)
+                self.assertEqual(catalog["image"], ["nano2"])
+                rows = (await self.x.post("/v1/budget", json=listing)).json()["models"]
+                self.assertEqual([row["model_id"] for row in rows], expected)
+
+    async def test_retired_video_rejected_before_intent_preserves_existing_key(self):
+        from datetime import UTC, datetime
+        from unittest.mock import patch
+        owner = encode(["org", "p", "user"])
+        data = self.payload("original") | {"model": "veo-fast", "capability": "video"}
+        key, payload = self.g.normalize(data)
+        row = self.q.intent(owner, key, payload)
+        self.assertTrue(self.q.admit(row["id"], 3, 100))
+        self.q.outcome(row["id"], None, reason="acceptance_unknown")
+        before = self.q.usage()
+        self.g.client.budget_catalog = {"video": {"veo-lite": "2026-12-08"}}
+        with patch("google_flow_gateway.gflow_client.datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 8, tzinfo=UTC)
+            for path, model in (("/v1/jobs", "veo-quality"), ("/v1/calls", "veo-fast"),
+                                ("/v1/jobs", "veo-lite")):
+                request = self.payload(model, path) | {"model": model, "capability": "video"}
+                reply = await self.x.post(path, json=request)
+                self.assertEqual(reply.status_code, 422)
+                self.assertEqual(reply.json()["code"], "capability_not_supported")
+                self.assertIsNone(self.q.find("key", model))
+            replay = await self.x.post("/v1/calls", json=data)
+            self.assertEqual(replay.json()["call_id"], row["id"])
+            self.assertIsNone(replay.json()["accepted"])
+        self.assertEqual(self.q.usage(), before)
+        self.assertEqual(self.fake.total, 0)
+        self.assertEqual(self.fake.count, 0)
+
     async def test_budget_observed_catalog(self):
         from unittest.mock import patch
         await self.g.client.catalog()
@@ -179,7 +225,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         listing = {"action": "list", "operation": "video.generate"}
         from datetime import UTC, datetime
         from unittest.mock import patch
-        with patch("google_flow_gateway.budget.datetime") as clock:
+        with patch("google_flow_gateway.gflow_client.datetime") as clock:
             clock.now.return_value = datetime(2026, 12, 6, tzinfo=UTC)
             for model, price in (("veo-lite", "10"), ("veo-fast", "20"), ("veo-quality", "100")):
                 req = dict(listing, action="quote", model_id=model, count=1, spec={"duration_seconds": 8})
@@ -598,10 +644,12 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=16x16:r=1",
                         "-frames:v", "2", "-c:v", "mpeg4", "-movflags", "+faststart",
                         str(self.root / "fixture.mp4")], check=True)
-        self.g.client.prices["veo-fast"] = 3
-        data = self.payload("video-task", "/v1/jobs") | {"model":"veo-fast", "capability":"video"}
+        self.g.client.prices["veo-lite"] = 3
+        data = self.payload("video-task", "/v1/jobs") | {"model":"veo-lite", "capability":"video"}
         response = await self.x.post("/v1/jobs", json=data)
         self.assertEqual(response.json()["state"], "succeeded")
+        if self.g.client._account_refresh_task is not None:
+            await self.g.client._account_refresh_task
         raw = await self.x.get("/v1/jobs/video-task/content")
         self.assertEqual(raw.status_code, 200)
         path = self.root / "consumer.mp4"
