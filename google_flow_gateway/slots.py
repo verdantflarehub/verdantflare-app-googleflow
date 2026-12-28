@@ -183,8 +183,10 @@ class AccountSlotManager:
         token = secrets.token_urlsafe(48)
         allowed = {"PATH", "HOME", "DO_NOT_TRACK", "LANG", "LC_ALL", "DISPLAY", "WAYLAND_DISPLAY",
                    "DBUS_SESSION_BUS_ADDRESS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"}
+        # The SDK applies an inherited cap even when a video request omits max_credits.
         process_env = {k: v for k, v in self.base_env.items()
-                       if k.upper() in allowed or k.startswith(("XDG_", "GFLOW_CLI_"))}
+                       if (k.upper() in allowed or k.startswith(("XDG_", "GFLOW_CLI_")))
+                       and k.upper() not in {"GFLOW_CLI_MAX_CREDITS", "FLOW_CLI_MAX_CREDITS"}}
         proxy = self.effective_proxy(acct["proxy_url"])
         process_env.update(
             GFLOW_CLI_HOME=str(home_dir),

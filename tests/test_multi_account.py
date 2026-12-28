@@ -469,7 +469,9 @@ class MultiAccountTests(unittest.IsolatedAsyncioTestCase):
         from google_flow_gateway.slots import AccountSlotManager
 
         self.q.save_account_snapshot("default", {"authorized": True, "credits": 999, "email": "u@example.com", "updated_at": 1.0})
-        mgr = AccountSlotManager(self.q, {}, {}, self.root / "gflow", self.root / "out", self.root / "accts")
+        env = {"GFLOW_CLI_MAX_CREDITS": "2", "GFLOW_CLI_Max_Credits": "0",
+               "FLOW_CLI_MAX_CREDITS": "3", "GFLOW_CLI_BROWSER_PROXY": "http://proxy.test:8080"}
+        mgr = AccountSlotManager(self.q, env, {"veo-lite": 10}, self.root / "gflow", self.root / "out", self.root / "accts")
         captured_env = {}
 
         class DummyProc:
@@ -484,6 +486,11 @@ class MultiAccountTests(unittest.IsolatedAsyncioTestCase):
         with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
             await mgr.sync_all()
             self.assertEqual(captured_env.get("GFLOW_CLI_LEASE_WAIT_SECONDS"), "30")
+            self.assertTrue({"GFLOW_CLI_MAX_CREDITS", "FLOW_CLI_MAX_CREDITS"}.isdisjoint(
+                key.upper() for key in captured_env))
+            self.assertEqual(captured_env["GFLOW_CLI_BROWSER_PROXY"], env["GFLOW_CLI_BROWSER_PROXY"])
+            self.assertEqual(mgr.base_env, env)
+            self.assertEqual(mgr.get_slot("default").client.prices["veo-lite"], 10)
             slot = mgr.get_slot("default")
             self.assertEqual(slot.client._account_cache["credits"], 999)
             await mgr.stop_all()
