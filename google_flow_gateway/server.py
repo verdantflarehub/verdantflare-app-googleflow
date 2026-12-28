@@ -38,12 +38,21 @@ async def body(request, maximum=65536):
     return bytes(data)
 
 
-async def object_body(request):
+def _unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate request field")
+        result[key] = value
+    return result
+
+
+async def object_body(request, *, reject_duplicates=False):
     try:
-        value = json.loads(await body(request))
+        value = json.loads(await body(request), object_pairs_hook=_unique_fields if reject_duplicates else None)
         if isinstance(value, dict):
             return value
-    except (ValueError, UnicodeError):
+    except (ValueError, RecursionError):
         pass
     raise Error("invalid_request", 400)
 
@@ -489,7 +498,7 @@ def execution(g, token):
             raise
         if path == "/v1/budget":
             try:
-                data = await object_body(request)
+                data = await object_body(request, reject_duplicates=True)
             except Error:
                 return reply({"error": {"code": "invalid_argument", "field": "request"}}, 400)
             op = data.get("operation")
@@ -555,7 +564,7 @@ def execution(g, token):
                     if not isinstance(op_ids, list) or len(op_ids) > 1000 or any(not isinstance(item, str) or not item.strip() for item in op_ids):
                         raise Error("invalid_field", field="operation_ids")
                 return reply(g.q.cleanup_unknown(owner, op_ids))
-            data = await object_body(request)
+            data = await object_body(request, reject_duplicates=True)
             key, payload = g.normalize(data)
             g.references(owner, payload)
             g.video_references(owner, payload)

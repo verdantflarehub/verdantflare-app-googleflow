@@ -276,6 +276,34 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             await self.config(daily_submit_limit=0)
             self.assertEqual((await self.submit(f"x-{limit}"))["state"], "succeeded")
 
+    async def test_duplicate_quote_and_execution_fields_never_reach_queue(self):
+        from unittest.mock import AsyncMock
+
+        before = self.q.usage()
+        self.g.dispatch = AsyncMock()
+        quote = b'{"action":"quote","operation":"image.generate","model_id":"nano2",'
+        for fields in (b'"count":4,"count":1,"spec":{}',
+                       b'"count":1,"spec":{"reference_count":1,"reference_count":0}',
+                       b'"count":1,"spec":{"budget_limit":0},"spec":{}'):
+            response = await self.x.post("/v1/budget", content=quote + fields + b'}')
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json(), {"error": {"code": "invalid_argument", "field": "request"}})
+        for path in ("/v1/jobs", "/v1/calls"):
+            raw = json.dumps(self.payload("duplicate", path)).encode()
+            ambiguous = raw.replace(b'"parameters":', b'"parameters":{"budget_limit":0},"parameters":')
+            response = await self.x.post(path, content=ambiguous)
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json()["code"], "invalid_request")
+        self.assertEqual(self.q.db.execute("SELECT count(*) FROM calls").fetchone()[0], 0)
+        self.assertEqual(self.q.usage(), before)
+        self.assertEqual(self.fake.total, 0)
+        self.g.dispatch.assert_not_awaited()
+        response = await self.x.post("/v1/budget", content=quote + b'"count":4,"spec":{}}')
+        self.assertEqual(response.json()["amount"], "12")
+        response = await self.x.post("/v1/calls", json=self.payload("duplicate"))
+        self.assertEqual(response.json()["state"], "pending")
+        self.g.dispatch.assert_awaited_once()
+
     async def test_quotes_without_execution_limits(self):
         for field in ("per_job_credit_limit", "daily_credit_limit"):
             self.assertEqual((await self.m.put("/policy", json={field: 1})).status_code, 422)
