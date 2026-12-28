@@ -420,6 +420,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(receipt["call_id"], row["id"])
                 self.assertIs(receipt["accepted"], accepted)
                 self.assertEqual(receipt["reserved"], 0 if accepted else 3)
+                self.assertEqual(receipt["credits"], 3 if accepted else None)
                 self.assertNotIn("field", receipt)
                 self.assertNotIn("message", receipt)
             self.assertEqual(dict(self.q.find("id", row["id"])), original)
@@ -811,6 +812,74 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         completed = (await self.x.post("/v1/jobs", json=dict(job1, request_id="edit-done"))).json()
         self.assertEqual((completed["state"], completed["credits"], completed["reserved"]), ("succeeded", 7, 0))
 
+    async def test_generation_charge_survives_download_and_restart(self):
+        from unittest.mock import AsyncMock, Mock
+        from google_flow_gateway.server import view
+        self.g.media.collect = Mock(return_value={"mime": "image/png"})
+        self.g.client.cached_account = AsyncMock(return_value={"authorized": True, "credits": 500})
+        self.g.client.catalog = AsyncMock(return_value={"models": {"image": ["nano2"], "video": ["veo-lite"]}})
+        self.g.client.trigger_account_refresh = Mock()
+        self.g.client.prices["veo-lite"] = 10
+        for kind, model, rate in (("image", "nano2", 3), ("video", "veo-lite", 10)):
+            for actual in (17, 0, None):
+                with self.subTest(kind=kind, actual=actual):
+                    key = f"{kind}-{actual}"
+                    payload = dict(capability=kind, model=model, parameters={"prompt": "test"})
+                    row = self.q.intent("test", key, payload)
+                    self.g.client.tool = AsyncMock(side_effect=[
+                        {"flow_media_id": "media", "credits_used": actual},
+                        {"path": None}, {"path": "download", "credits_used": 99}])
+                    await self.g.dispatch(row)
+                    reopened = Queue(self.root / "q.sqlite", self.clock)
+                    try:
+                        saved = reopened.find("key", key)
+                    finally:
+                        reopened.db.close()
+                    reserve = rate if actual is None else 0
+                    self.assertEqual((view(saved)["credits"], saved["reserve"]), (actual, reserve))
+                    await self.g.collect(saved)
+                    final = self.q.intent("test", key, payload)
+                    await self.g.dispatch(final)
+                    self.assertEqual((final["state"], view(final)["credits"], final["reserve"]),
+                                     ("succeeded", actual, reserve))
+                    self.assertEqual(self.g.client.tool.await_count, 3)
+        self.assertEqual(self.q.usage()["credits"], 34)
+        self.assertEqual(self.q.usage()["reserved"], 13)
+
+    async def test_legacy_unknown_and_download_are_not_zero_charge(self):
+        from unittest.mock import AsyncMock, Mock
+        from google_flow_gateway.server import view
+        self.g.client.tool = AsyncMock(return_value={"path": "download", "credits_used": 0})
+        self.g.media.collect = Mock(return_value={"mime": "image/png"})
+        for amount in (0, 3):
+            payload = dict(capability="image", model="nano2", parameters={"prompt": "test"})
+            cid = self.q.intent("test", f"old-{amount}", payload)["id"]
+            self.assertTrue(self.q.admit(cid, amount, 100))
+            self.assertIsNone(view(self.q.find("id", cid))["credits"])
+            self.q.outcome(cid, None, reason="acceptance_unknown")
+            unknown = self.q.find("id", cid)
+            self.assertIsNone(view(unknown)["credits"])
+            self.assertEqual(unknown["reserve"], amount)
+            self.q.reconcile(cid, unknown["revision"], "bind", "test", media="existing")
+            await self.g.collect(self.q.find("id", cid))
+            result = view(self.q.find("id", cid))
+            self.assertEqual((result["credits"], result["reserved"]), (None, amount))
+
+    async def test_generation_timeout_preserves_charge_certainty(self):
+        from google_flow_gateway.server import view
+        payload = dict(capability="video", model="veo-lite", parameters={"prompt": "test"})
+        for name, actual in (("legacy", None), ("missing", None), ("zero", 0), ("paid", 7)):
+            cid = self.q.intent("test", name, payload)["id"]
+            self.assertTrue(self.q.admit(cid, 10, 100))
+            if name == "legacy":
+                self.q.outcome(cid, True, media="existing")
+            else:
+                self.q.generation_completed(cid, "new", actual)
+            self.g._fail_collect_timeout(self.q.find("id", cid))
+            result = view(self.q.find("id", cid))
+            self.assertEqual((result["state"], result["credits"], result["reserved"], result["reason_code"]),
+                             ("failed", actual, 0, "collect_timeout"))
+
     async def test_edit_receipt_survives_download_and_restart(self):
         from unittest.mock import AsyncMock, Mock
         from google_flow_gateway.server import view
@@ -823,8 +892,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(actual=actual):
                 cid = self.q.intent("test", f"edit-{index}", payload)["id"]
                 self.q.admit(cid, 24, 1000)
-                self.q.edit_completed(cid, "clip", actual)
-                self.q.edit_completed(cid, "other", 99)
+                self.q.generation_completed(cid, "clip", actual)
+                self.q.generation_completed(cid, "other", 99)
                 with self.subTest(stage="restart"):
                     reopened = Queue(self.root / "q.sqlite", self.clock)
                     row = reopened.find("id", cid)
@@ -848,7 +917,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         for index, actual in enumerate((None, 12, 0)):
             cid = self.q.intent("test", f"timeout-{index}", payload)["id"]
             self.q.admit(cid, 24, 1000)
-            self.q.edit_completed(cid, "clip", actual)
+            self.q.generation_completed(cid, "clip", actual)
             self.g._fail_collect_timeout(self.q.find("id", cid))
             result = view(self.q.find("id", cid))
             self.assertEqual((result["state"], result["credits"], result["reserved"]),

@@ -541,7 +541,7 @@ class Queue:
             )
             return chosen_id
 
-    def edit_completed(self, call_id, media, actual):
+    def generation_completed(self, call_id, media, actual):
         """Keep the generation receipt across collection retries and restarts."""
         confirmed = type(actual) is int and 0 <= actual <= 2**31 - 1
         with self.transaction():
