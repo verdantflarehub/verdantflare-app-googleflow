@@ -281,7 +281,11 @@ class MultiAccountTests(unittest.IsolatedAsyncioTestCase):
         valid = {"image": {"models": []}, "video": {"models": [{"aliases": ["veo-lite"]}]}}
         payload = {"capability": "video", "model": "veo-lite", "parameters": {"prompt": "test"}}
         pinned = self.q.intent("u1", "pinned", dict(payload, channel_account_id="default"))
+        expired = {"aliases": ["veo-lite"], "retires_on": "2000-01-01"}
+        undated = {"aliases": ["veo-lite"]}
         for models, tools in [
+            (dict(valid, video={"models": [expired, undated]}), {"tools": []}),
+            (dict(valid, video={"models": [undated, expired]}), {"tools": []}),
             ({"error": {}}, {"tools": []}),
             (dict(valid, video={"models": [{"aliases": "veo-lite"}]}), {"tools": []}),
             (valid, {"tools": [{}]}),

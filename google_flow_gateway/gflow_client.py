@@ -183,7 +183,11 @@ class GFlow:
                     raise Error("channel_unavailable", 503)
                 for alias in aliases:
                     if alias in allowed:
-                        observed[kind][alias] = item.get("retires_on")
+                        end = item.get("retires_on")
+                        # A later row must never silently undo an earlier retirement.
+                        if kind == "video" and alias in observed[kind] and observed[kind][alias] != end:
+                            raise Error("channel_unavailable", 503)
+                        observed[kind][alias] = end
         names = [item.get("name") for item in rows(tools, "tools")]
         if not all(isinstance(name, str) and name for name in names):
             raise Error("channel_unavailable", 503)
