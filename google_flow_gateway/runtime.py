@@ -26,6 +26,14 @@ from .slots import AccountSlotManager
 from .turn import credentials
 
 
+def listener_config(app):
+    # Both listeners configure Uvicorn. Keep only the closed-set budget events at INFO.
+    base = uvicorn.config.LOGGING_CONFIG
+    loggers = {**base["loggers"], "uvicorn.budget": {"level": "INFO", "propagate": True}}
+    return uvicorn.Config(app, access_log=False, log_level="warning",
+                          log_config={**base, "loggers": loggers})
+
+
 class Listener(uvicorn.Server):
     @contextmanager
     def capture_signals(self):
@@ -197,7 +205,7 @@ async def run():
         proxies = NetworkProxies(net_url, net_tok) if (net_url and len(net_tok) >= 32) else None
         apps = [execution(g, execution_token), management(g, management_token, station, assets, lease, desktop, proxies)]
         for app, sock in zip(apps, sockets):
-            server = Listener(uvicorn.Config(app, access_log=False, log_level="warning"))
+            server = Listener(listener_config(app))
             servers.append(server)
             tasks.append(asyncio.create_task(server.serve(sockets=[sock])))
         if env.get("CHANNEL_DISCOVERY_ETCD_URL"):

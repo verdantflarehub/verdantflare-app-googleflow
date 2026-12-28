@@ -36,6 +36,6 @@ class QuoteAccess:
     def record(self, caller, dedicated, status):
         # Log only closed-set labels, never caller-supplied headers or bodies.
         if caller in ("image-mcp", "video-mcp"):
-            logging.getLogger("uvicorn.error").info(
+            logging.getLogger("uvicorn.budget").info(
                 "budget channel=%s caller=%s identity=%s status=%d",
                 self.channel, caller, "dedicated" if dedicated else "compatibility", status)
