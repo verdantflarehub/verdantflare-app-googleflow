@@ -541,6 +541,21 @@ class Queue:
             )
             return chosen_id
 
+    def claim_upscale(self, row):
+        """Commit the attempt before contacting Flow, even if collection later fails."""
+        with self.transaction():
+            current = self.find("id", row["id"])
+            if (not current or current["state"] != "running" or
+                    any(current[k] != row[k] for k in ("revision", "account_id", "media"))):
+                raise Error("revision_conflict", 409)
+            if self.db.execute("""SELECT 1 FROM audit WHERE action='upscale_started'
+                                   AND json_extract(detail, '$.call_id')=? LIMIT 1""",
+                               (row["id"],)).fetchone():
+                return False
+            self.audit("system", "upscale_started", {"call_id": row["id"], "account_id": row["account_id"],
+                                                     "revision": row["revision"]})
+            return True
+
     def generation_completed(self, call_id, media, actual):
         """Keep the generation receipt across collection retries and restarts."""
         confirmed = type(actual) is int and 0 <= actual <= 2**31 - 1

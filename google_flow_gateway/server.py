@@ -412,20 +412,21 @@ class Gateway:
         chosen_path = paths[0]
         upscale_status = None
         if upscale and row["media"]:
-            up_tool = "gflow_upscale_video" if kind == "video" else "gflow_upscale_image"
-            up_args = {"media_id": row["media"], "scale": upscale}
-            if isinstance(result, dict) and isinstance(result.get("project_id"), str) and result["project_id"]:
-                up_args["project"] = result["project_id"]
-            try:
-                up = await slot_client.tool(up_tool, **up_args)
-                up_path = up.get("path") if isinstance(up, dict) else None
-                if isinstance(up_path, str) and Path(up_path).is_file():
-                    chosen_path = up_path
-                    upscale_status = "upscaled"
-                else:
-                    upscale_status = "fallback_original"
-            except Exception:
-                upscale_status = "fallback_original"
+            upscale_status = "fallback_original"
+            if self.q.claim_upscale(row):
+                up_tool = "gflow_upscale_video" if kind == "video" else "gflow_upscale_image"
+                up_args = {"media_id": row["media"], "scale": upscale}
+                if isinstance(result, dict) and isinstance(result.get("project_id"), str) and result["project_id"]:
+                    up_args["project"] = result["project_id"]
+                try:
+                    up = await slot_client.tool(up_tool, **up_args)
+                    up_path = up.get("path") if isinstance(up, dict) else None
+                    if isinstance(up_path, str) and Path(up_path).is_file():
+                        chosen_path = up_path
+                        upscale_status = "upscaled"
+                except Exception:
+                    # A missing reply cannot establish that Flow did not accept the upscale.
+                    pass
         mime = "video/mp4" if kind == "video" else {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(Path(chosen_path).suffix.lower(), "image/png")
         meta = self.media.collect(chosen_path, slot_output, mime)
         if upscale_status:

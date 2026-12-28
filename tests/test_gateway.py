@@ -678,6 +678,41 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json(), {"code": "invalid_field", "field": "reference_images"})
         self.assertEqual(self.fake.count, 0)
 
+    async def test_collection_restart_never_submits_upscale_twice(self):
+        from unittest.mock import AsyncMock, Mock
+        from google_flow_gateway.server import view
+
+        for kind, model, scale, actual in (("image", "nano2", "2k", 7),
+                                           ("video", "omni-1.2-flash", "1080p", None)):
+            with self.subTest(kind=kind):
+                payload = dict(capability=kind, model=model, parameters={"upscale": scale})
+                cid = self.q.intent("test", kind, payload)["id"]
+                self.assertTrue(self.q.admit(cid, 3, 500))
+                self.q.generation_completed(cid, "asset", actual)
+                client = self.g.client
+                reply = {"path": str(self.fake.path), "credits_used": 99}
+                interrupted = kind == "video"
+                client.tool = AsyncMock(side_effect=[asyncio.CancelledError() if interrupted else reply, reply])
+                self.g.media.collect = Mock(side_effect=Error("invalid_media"))
+                saved = self.q.find("id", cid)
+                with self.assertRaises(asyncio.CancelledError if interrupted else Error):
+                    await self.g.collect(saved, {"files": ["original"]})
+                self.q.db.close()
+                self.q = Queue(self.root / "q.sqlite", self.clock)
+                self.g.q = self.q
+                self.g.media.collect = Mock(return_value={"mime": kind})
+                await self.g.collect(self.q.find("id", cid))
+                calls = [call.args[0] for call in client.tool.await_args_list]
+                self.assertEqual(calls, ["gflow_upscale_" + kind, "gflow_download_media"])
+                row = self.q.intent("test", kind, payload)
+                self.assertEqual((row["id"], row["state"], view(row)["credits"], row["reserve"]),
+                                 (cid, "succeeded", actual, 3 if actual is None else 0))
+                with self.assertRaises(Error) as stale:
+                    self.q.claim_upscale(saved)
+                self.assertEqual(stale.exception.code, "revision_conflict")
+                meta = json.loads(self.q.db.execute("SELECT metadata FROM results WHERE id=?", (cid,)).fetchone()[0])
+                self.assertEqual((meta["upscale_status"], meta["upscale_target"]), ("fallback_original", scale))
+
     async def test_upscale_succeeded_and_fallback_original(self):
         for mode, expected_status in (
             ("success", "upscaled"),
