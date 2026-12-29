@@ -217,6 +217,33 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             listing["operation"] = "video.generate"
             self.assertEqual((await self.x.post(path, json=listing)).json()["models"], [])
 
+    async def test_budget_preserves_generation_subtotal_when_upscale_rate_is_missing(self):
+        before = self.q.db.total_changes
+        self.g.client.prices.update({"nano2": 3, "nano3": 0, "omni-1.2-flash": 10})
+        self.g.client.prices.pop("nano21", None)
+        for operation, model, spec, subtotal in (
+            ("image.generate", "nano2", {"upscale": "2k"}, "6"),
+            ("image.edit", "nano3", {"upscale": "4k", "reference_count": 1}, "0"),
+            ("video.generate", "omni-1.2-flash", {"duration_seconds": 8, "upscale": "1080p"}, "20"),
+            ("image.generate", "nano21", {"upscale": "2k"}, None),
+            ("video.generate", "omni-1.2-flash",
+             {"duration_seconds": 8, "video_count": 1, "upscale": "1080p"}, None),
+        ):
+            with self.subTest(model=model, spec=spec):
+                req = dict(action="quote", operation=operation, model_id=model, count=2, spec=spec)
+                response = await self.x.post("/v1/budget", json=req)
+                self.assertEqual(response.status_code, 200)
+                quote = response.json()
+                self.assertIsNone(quote["amount"])
+                if subtotal is None:
+                    self.assertEqual((quote["status"], quote["reason"]), ("unknown", "rate_unknown"))
+                    self.assertNotIn("items", quote)
+                else:
+                    self.assertEqual((quote["status"], quote["reason"]), ("partial", "upscale_rate_unknown"))
+                    self.assertEqual(quote["items"], [{"unit": "credits", "amount": subtotal}])
+        self.assertEqual(self.q.db.total_changes, before)
+        self.assertEqual((self.fake.count, self.fake.reads), (0, 0))
+
     async def test_budget_only_reads_model_prices(self):
         self.g.client.prices.update({"veo-lite": 10, "veo-fast": 20, "veo-quality": 100})
         self.g.admitted = lambda: False

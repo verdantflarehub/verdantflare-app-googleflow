@@ -66,8 +66,14 @@ def budget(data, prices, catalogs=()):
         return invalid("spec.reference_count")
     # The legacy price map covers base generation only. No aliases or inferred surcharges.
     rate = prices.get(model) if isinstance(prices, dict) else None
-    known = type(rate) is int and rate >= 0 and "upscale" not in spec and not spec.get("video_count")
-    return dict(source="google-flow", operation=operation, model_id=model, count=count,
-                status="estimated" if known else "unknown", unit="credits",
-                amount=str(rate * count) if known else None,
-                reason=None if known else "rate_unknown"), 200
+    result = dict(source="google-flow", operation=operation, model_id=model, count=count,
+                  status="unknown", unit="credits", amount=None, reason="rate_unknown")
+    if type(rate) is int and rate >= 0 and not spec.get("video_count"):
+        subtotal = str(rate * count)
+        if "upscale" in spec:
+            # Upscaling runs after generation and has no entry in the model price map.
+            result.update(status="partial", reason="upscale_rate_unknown",
+                          items=[dict(unit="credits", amount=subtotal)])
+        else:
+            result.update(status="estimated", reason=None, amount=subtotal)
+    return result, 200
